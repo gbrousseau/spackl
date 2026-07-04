@@ -58,15 +58,8 @@ export function DateTimePicker({ value, onChange, mode, isDark }: DateTimePicker
               console.error('Error parsing date:', error);
             }
           }}
-          style={{
-            backgroundColor: 'transparent',
-            border: 'none',
-            color: isDark ? '#f8fafc' : '#0f172a',
-            fontFamily: 'Inter_400Regular',
-            fontSize: 16,
-            marginLeft: 8,
-            flex: 1,
-          }}
+          className={isDark ? 'web-picker-input-dark' : 'web-picker-input'}
+          title={mode === 'date' ? 'Select date' : 'Select time'}
         />
       </View>
     );
@@ -95,7 +88,7 @@ export function DateTimePicker({ value, onChange, mode, isDark }: DateTimePicker
           value={safeDate}
           mode={mode}
           is24Hour={false}
-          onChange={handleChange}
+          onValueChange={handleChange}
           style={{ backgroundColor: 'white' }}
         />
       )}

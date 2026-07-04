@@ -1,4 +1,3 @@
-import { FIREBASE_APP, FIREBASE_AUTH, FIREBASE_STORAGE, FIREBASE_FIRESTORE } from "./firebaseConfig";
 import { describe, it, expect } from "@jest/globals";
 
 // Mock Firebase modules
@@ -17,6 +16,8 @@ jest.mock("firebase/storage", () => ({
 jest.mock("firebase/firestore", () => ({
   getFirestore: jest.fn(() => "MockFirebaseFirestore"),
 }));
+
+const { FIREBASE_APP, FIREBASE_AUTH, FIREBASE_STORAGE, FIREBASE_FIRESTORE } = require("./firebaseConfig");
 
 describe("Firebase Config", () => {
   it("should initialize Firebase App", () => {

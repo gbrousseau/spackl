@@ -7,13 +7,15 @@ export default {
     icon: './assets/images/icon.png',
     scheme: 'spackl',
     userInterfaceStyle: 'automatic',
+    newArchEnabled: true,
+    owner: 'gbrousseau',
     plugins: [
+      'expo-router',
       [
         'expo-notifications',
         {
           icon: './assets/images/notification-icon.png',
           color: '#0891b2',
-          sounds: ['./assets/sounds/notification.wav'],
         },
       ],
     ],
@@ -24,18 +26,55 @@ export default {
     },
     ios: {
       supportsTablet: true,
-      bundleIdentifier: 'com.hamhammer.spackle',
+      bundleIdentifier: 'com.spackl.app',
       infoPlist: {
         UIBackgroundModes: ['remote-notification'],
       },
     },
     android: {
-      package: 'com.hammer.spacklapp',
+      package: 'com.spackl.app',
+      versionCode: 1,
       adaptiveIcon: {
         foregroundImage: './assets/images/adaptive-icon.png',
         backgroundColor: '#0891b2',
       },
-      permissions: ['NOTIFICATIONS', 'VIBRATE'],
+      permissions: [
+        'CAMERA',
+        'READ_EXTERNAL_STORAGE',
+        'WRITE_EXTERNAL_STORAGE',
+        'ACCESS_COARSE_LOCATION',
+        'ACCESS_FINE_LOCATION',
+        'READ_CONTACTS',
+        'WRITE_CONTACTS',
+        'READ_CALENDAR',
+        'WRITE_CALENDAR',
+        'INTERNET',
+        'RECEIVE_BOOT_COMPLETED',
+        'NOTIFICATIONS',
+        'VIBRATE',
+      ],
+    },
+    web: {
+      bundler: 'metro',
+      output: 'static',
+      favicon: './assets/images/favicon.png',
+    },
+    experiments: {
+      typedRoutes: true,
+      tsconfigPaths: true,
+    },
+    updates: {
+      enabled: true,
+      fallbackToCacheTimeout: 0,
+      url: 'https://u.expo.dev/b8838a7f-18f1-465c-a19b-e0ca63a2eafd',
+    },
+    runtimeVersion: {
+      policy: 'appVersion',
+    },
+    extra: {
+      eas: {
+        projectId: 'b8838a7f-18f1-465c-a19b-e0ca63a2eafd',
+      },
     },
   },
 };

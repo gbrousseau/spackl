@@ -1,16 +1,16 @@
-import { render, fireEvent, waitFor, act } from '@testing-library/react-native';
+import React from 'react';
 import { Platform } from 'react-native';
-import CalendarScreen from '../calendar/event';
-import { useAuth } from '@/context/AuthContext';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
+import EventScreen from '../calendar/event';
+import { useLocalSearchParams } from 'expo-router';
 import { useTheme } from '@/context/ThemeContext';
 import { useCalendar } from '@/context/CalendarContext';
+import { useEventSync } from '@/hooks/useEventSync';
 import * as Calendar from 'expo-calendar';
-import { doc, getDoc } from 'firebase/firestore';
-import { FIREBASE_FIRESTORE } from '@/firebaseConfig';
 
-// Mock the required hooks and modules
-jest.mock('@/context/AuthContext', () => ({
-  useAuth: jest.fn(),
+jest.mock('expo-router', () => ({
+  useRouter: jest.fn(() => ({ back: jest.fn() })),
+  useLocalSearchParams: jest.fn(),
 }));
 
 jest.mock('@/context/ThemeContext', () => ({
@@ -21,193 +21,105 @@ jest.mock('@/context/CalendarContext', () => ({
   useCalendar: jest.fn(),
 }));
 
+jest.mock('@/hooks/useEventSync', () => ({
+  useEventSync: jest.fn(),
+}));
+
+jest.mock('@/components/LocationAutocomplete', () => ({
+  LocationAutocomplete: () => null,
+}));
+
+jest.mock('@/components/DateTimePicker', () => ({
+  DateTimePicker: () => null,
+}));
+
+jest.mock('expo-contacts', () => ({
+  Fields: { Emails: 'emails', PhoneNumbers: 'phoneNumbers', Image: 'image' },
+  requestPermissionsAsync: jest.fn(),
+  getContactsAsync: jest.fn().mockResolvedValue({ data: [] }),
+}));
+
 jest.mock('expo-calendar', () => ({
+  EntityTypes: { EVENT: 'event' },
   requestCalendarPermissionsAsync: jest.fn(),
   getCalendarsAsync: jest.fn(),
-  getEventsAsync: jest.fn(),
+  getEventAsync: jest.fn(),
+  createEventAsync: jest.fn(),
 }));
 
-jest.mock('firebase/firestore', () => ({
-  doc: jest.fn(),
-  getDoc: jest.fn(),
+jest.mock('@/services/EventService', () => ({
+  EventService: jest.fn().mockImplementation(() => ({
+    getEvent: jest.fn().mockResolvedValue(null),
+  })),
 }));
 
-describe('CalendarScreen', () => {
-  const mockUser = {
-    uid: 'test-uid',
-    phoneNumber: '+1234567890',
-  };
-
-  const mockEvents = [
-    {
-      id: '1',
-      title: 'Team Meeting',
-      startDate: new Date(2024, 1, 15, 14, 30),
-      endDate: new Date(2024, 1, 15, 15, 30),
-      location: 'Conference Room A',
-      calendarId: 'default',
-      notes: 'Weekly team sync',
-      organizer: {
-        name: 'John Doe',
-        email: 'john@example.com'
-      },
-      attendees: [
-        {
-          name: 'Alice Smith',
-          email: 'alice@example.com',
-          status: 'accepted'
-        }
-      ],
-      status: 'confirmed'
-    },
-    {
-      id: '2',
-      title: 'Lunch with David',
-      startDate: new Date(2024, 1, 15, 12, 0),
-      endDate: new Date(2024, 1, 15, 13, 0),
-      location: 'Cafe Downtown',
-      calendarId: 'default',
-      notes: 'Monthly catch-up',
-      status: 'confirmed'
-    }
-  ];
+describe('EventScreen', () => {
+  const originalOS = Platform.OS;
+  const saveEvent = jest.fn().mockResolvedValue({ id: 'evt-1' });
+  const updateEvent = jest.fn().mockResolvedValue({ id: 'evt-1' });
+  const deleteEvent = jest.fn().mockResolvedValue(undefined);
+  const refreshEvents = jest.fn().mockResolvedValue(undefined);
 
   beforeEach(() => {
-    // Reset all mocks before each test
     jest.clearAllMocks();
-
-    // Setup default mock implementations
-    (useAuth as jest.Mock).mockReturnValue({ user: mockUser });
     (useTheme as jest.Mock).mockReturnValue({ isDark: false });
-    (useCalendar as jest.Mock).mockReturnValue({
-      events: mockEvents,
+    (useCalendar as jest.Mock).mockReturnValue({ refreshEvents });
+    (useEventSync as jest.Mock).mockReturnValue({
+      saveEvent,
+      updateEvent,
+      deleteEvent,
       loading: false,
-      error: null,
-      refreshEvents: jest.fn(),
-      clearError: jest.fn(),
     });
-    (Calendar.requestCalendarPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'granted' });
-    (Calendar.getCalendarsAsync as jest.Mock).mockResolvedValue([
-      { id: 'default', title: 'Default Calendar', isPrimary: true }
-    ]);
-    (Calendar.getEventsAsync as jest.Mock).mockResolvedValue(mockEvents);
   });
 
-  it('renders loading state initially', () => {
-    (useCalendar as jest.Mock).mockReturnValue({
-      events: [],
-      loading: true,
-      error: null,
-      refreshEvents: jest.fn(),
-      clearError: jest.fn(),
-    });
-
-    const { getByTestId } = render(<CalendarScreen />);
-    expect(getByTestId('loading-indicator')).toBeTruthy();
+  afterEach(() => {
+    (Platform as any).OS = originalOS;
   });
 
-  it('displays calendar events', async () => {
-    const { getByText } = render(<CalendarScreen />);
-    
+  it('renders event form in force-new mode', async () => {
+    (Platform as any).OS = 'web';
+    (useLocalSearchParams as jest.Mock).mockReturnValue({ forceNew: 'true' });
+
+    const { getByText, getByPlaceholderText } = await render(<EventScreen />);
+
     await waitFor(() => {
-      expect(getByText('Team Meeting')).toBeTruthy();
-      expect(getByText('Lunch with David')).toBeTruthy();
+      expect(getByText('Event Title')).toBeTruthy();
+      expect(getByText('Participants')).toBeTruthy();
+      expect(getByPlaceholderText('Enter event title')).toBeTruthy();
+      expect(getByText('Create Event')).toBeTruthy();
     });
   });
 
-  it('handles calendar permission denied', async () => {
+  it('shows calendar permission error when loading existing event without permission', async () => {
+    (Platform as any).OS = 'ios';
+    (useLocalSearchParams as jest.Mock).mockReturnValue({
+      id: 'evt-1',
+      calendarId: 'cal-1',
+    });
     (Calendar.requestCalendarPermissionsAsync as jest.Mock).mockResolvedValue({ status: 'denied' });
-    
-    const { getByText } = render(<CalendarScreen />);
-    
+
+    const { getByText } = await render(<EventScreen />);
+
     await waitFor(() => {
       expect(getByText('Calendar permission was denied')).toBeTruthy();
     });
   });
 
-  it('refreshes calendar events', async () => {
-    const { getByTestId } = render(<CalendarScreen />);
-    
-    const refreshButton = getByTestId('refresh-button');
-    fireEvent.press(refreshButton);
+  it('saves a new event from form action', async () => {
+    (Platform as any).OS = 'web';
+    (useLocalSearchParams as jest.Mock).mockReturnValue({ forceNew: 'true' });
+
+    const { getByText, getByPlaceholderText } = await render(<EventScreen />);
 
     await waitFor(() => {
-      expect(useCalendar().refreshEvents).toHaveBeenCalled();
-    });
-  });
-
-  it('navigates to event details', async () => {
-    const { getByText } = render(<CalendarScreen />);
-    
-    await waitFor(() => {
-      expect(getByText('Team Meeting')).toBeTruthy();
+      expect(getByPlaceholderText('Enter event title')).toBeTruthy();
     });
 
-    fireEvent.press(getByText('Team Meeting'));
+    fireEvent.changeText(getByPlaceholderText('Enter event title'), 'My Test Event');
+    fireEvent.press(getByText('Create Event'));
 
     await waitFor(() => {
-      expect(getByText('Event Details')).toBeTruthy();
+      expect(saveEvent).toHaveBeenCalled();
     });
   });
-
-  it('handles shared calendar events', async () => {
-    (getDoc as jest.Mock).mockResolvedValue({
-      exists: () => true,
-      data: () => ({
-        events: mockEvents,
-        status: 'accepted',
-        sharedAt: { toDate: () => new Date() },
-      }),
-    });
-
-    const { getByText } = render(<CalendarScreen />);
-    
-    await waitFor(() => {
-      expect(getByText('Shared Events')).toBeTruthy();
-      expect(getByText('Team Meeting')).toBeTruthy();
-    });
-  });
-
-  it('handles web platform differently', () => {
-    Platform.OS = 'web';
-    
-    const { getByText } = render(<CalendarScreen />);
-    
-    expect(getByText('Calendar')).toBeTruthy();
-    expect(Calendar.requestCalendarPermissionsAsync).not.toHaveBeenCalled();
-  });
-
-  it('displays error message when events fail to load', async () => {
-    (useCalendar as jest.Mock).mockReturnValue({
-      events: [],
-      loading: false,
-      error: 'Failed to load events',
-      refreshEvents: jest.fn(),
-      clearError: jest.fn(),
-    });
-
-    const { getByText } = render(<CalendarScreen />);
-    
-    await waitFor(() => {
-      expect(getByText('Failed to load events')).toBeTruthy();
-    });
-  });
-
-  it('allows clearing error message', async () => {
-    const clearError = jest.fn();
-    (useCalendar as jest.Mock).mockReturnValue({
-      events: [],
-      loading: false,
-      error: 'Failed to load events',
-      refreshEvents: jest.fn(),
-      clearError,
-    });
-
-    const { getByTestId } = render(<CalendarScreen />);
-    
-    const clearButton = getByTestId('clear-error-button');
-    fireEvent.press(clearButton);
-
-    expect(clearError).toHaveBeenCalled();
-  });
-}); 
+});

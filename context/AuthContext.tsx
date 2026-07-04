@@ -15,16 +15,23 @@ import { FIREBASE_FIRESTORE } from '@/firebaseConfig';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform, PermissionsAndroid } from 'react-native';
 import * as Device from 'expo-device';
-import {
-  GoogleSignin,
-  statusCodes,
-} from '@react-native-google-signin/google-signin';
+import Constants from 'expo-constants';
 
-// Initialize Google Sign-In
-GoogleSignin.configure({
-  webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
-  iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
-});
+const isExpoGo = Constants.appOwnership === 'expo';
+let googleSignInConfigured = false;
+
+const getGoogleSignInModule = () => {
+  // Expo Go does not include this native module.
+  if (isExpoGo) {
+    return null;
+  }
+
+  try {
+    return require('@react-native-google-signin/google-signin');
+  } catch {
+    return null;
+  }
+};
 
 type AuthContextType = {
   user: User | null;
@@ -309,6 +316,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setLoading(true);
       setError(null);
 
+      if (isExpoGo) {
+        setError('Google Sign-In requires a development build. Expo Go is not supported for this feature.');
+        return;
+      }
+
+      const googleSignIn = getGoogleSignInModule();
+      if (!googleSignIn) {
+        setError('Google Sign-In native module is unavailable. Build and install a development build.');
+        return;
+      }
+
+      const { GoogleSignin, statusCodes } = googleSignIn;
+
+      if (!googleSignInConfigured) {
+        GoogleSignin.configure({
+          webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
+          iosClientId: process.env.EXPO_PUBLIC_GOOGLE_IOS_CLIENT_ID,
+        });
+        googleSignInConfigured = true;
+      }
+
       // Check if your device supports Google Play
       await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
       
@@ -368,7 +396,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setLoading(true);
       setError(null);
       await firebaseSignOut(FIREBASE_AUTH);
-      await GoogleSignin.signOut();
+
+      const googleSignIn = getGoogleSignInModule();
+      if (googleSignIn) {
+        const { GoogleSignin } = googleSignIn;
+        await GoogleSignin.signOut();
+      }
+
       await AsyncStorage.removeItem('user');
       await AsyncStorage.removeItem('deviceInfo');
       setUser(null);

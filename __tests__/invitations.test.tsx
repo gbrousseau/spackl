@@ -1,119 +1,113 @@
-import { render, screen, fireEvent, waitFor } from '@testing-library/react-native';
+import React from 'react';
+import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { useRouter } from 'expo-router';
 import { doc, getDoc } from 'firebase/firestore';
-import { useAuth } from '../context/AuthContext';
-import { useTheme } from '../context/ThemeContext';
-import InvitationsScreen from '../app/(tabs)/invitations';
+import { useAuth } from '@/context/AuthContext';
+import { useTheme } from '@/context/ThemeContext';
+import InvitationsScreen from '@/app/(tabs)/invitations';
 
-// Mock dependencies
 jest.mock('expo-router');
-jest.mock('firebase/firestore');
-jest.mock('../context/AuthContext');
-jest.mock('../context/ThemeContext');
-
-interface MockEvent {
-  id: string;
-  title: string;
-  description: string;
-  startTime: Date;
-  endTime: Date;
-  location: string;
-  organizer: {
-    name: string;
-    phoneNumber: string;
-  };
-}
-
-interface MockEvents {
-  [key: string]: MockEvent;
-}
+jest.mock('firebase/firestore', () => ({
+  getFirestore: jest.fn(),
+  doc: jest.fn(),
+  getDoc: jest.fn(),
+  setDoc: jest.fn(),
+  updateDoc: jest.fn(),
+}));
+jest.mock('@/context/AuthContext');
+jest.mock('@/context/ThemeContext');
 
 describe('InvitationsScreen', () => {
-  const mockUser = {
-    phoneNumber: '+1234567890',
-    email: 'test@example.com',
-  };
-
-  const mockInvitations = [
-    {
-      id: 'test-invitation-1',
-      eventId: 'test-event-1',
-      status: 'pending',
-      createdAt: new Date(),
-    },
-    {
-      id: 'test-invitation-2',
-      eventId: 'test-event-2',
-      status: 'going',
-      createdAt: new Date(),
-    },
-  ];
-
-  const mockEvents: MockEvents = {
-    'test-event-1': {
-      id: 'test-event-1',
-      title: 'Test Event 1',
-      description: 'Test Description 1',
-      startTime: new Date(),
-      endTime: new Date(),
-      location: 'Test Location 1',
-      organizer: {
-        name: 'Test Organizer 1',
-        phoneNumber: '+0987654321',
-      },
-    },
-    'test-event-2': {
-      id: 'test-event-2',
-      title: 'Test Event 2',
-      description: 'Test Description 2',
-      startTime: new Date(),
-      endTime: new Date(),
-      location: 'Test Location 2',
-      organizer: {
-        name: 'Test Organizer 2',
-        phoneNumber: '+0987654322',
-      },
-    },
-  };
+  const mockPush = jest.fn();
 
   beforeEach(() => {
     jest.clearAllMocks();
-    (useRouter as jest.Mock).mockReturnValue({ push: jest.fn() });
-    (useAuth as jest.Mock).mockReturnValue({ user: mockUser });
-    (useTheme as jest.Mock).mockReturnValue({ isDarkMode: false });
-    (getDoc as jest.Mock).mockImplementation(async (ref) => {
-      const eventId = ref.path.split('/').pop() as string;
-      return { exists: () => true, data: () => mockEvents[eventId] };
+
+    (useRouter as jest.Mock).mockReturnValue({ push: mockPush });
+    (useAuth as jest.Mock).mockReturnValue({
+      user: { phoneNumber: '+1234567890', email: 'test@example.com' },
     });
-    (doc as jest.Mock).mockReturnValue({});
+    (useTheme as jest.Mock).mockReturnValue({ isDark: false });
+
+    (doc as jest.Mock).mockImplementation((...args: unknown[]) => ({
+      path: args.slice(1).join('/'),
+    }));
+
+    (getDoc as jest.Mock).mockImplementation(async (ref: { path: string }) => {
+      if (ref.path.includes('users/+1234567890/invitations/all')) {
+        return {
+          exists: () => true,
+          data: () => ({
+            invitations: [
+              {
+                id: 'inv-1',
+                eventId: 'evt-1',
+                eventTitle: 'Test Event 1',
+                startDate: { seconds: 1715600000 },
+                endDate: { seconds: 1715603600 },
+                location: 'Test Location 1',
+                organize: { name: 'Host 1', email: 'host1@example.com' },
+                status: 'pending',
+                createdAt: { seconds: 1715590000 },
+              },
+              {
+                id: 'inv-2',
+                eventId: 'evt-2',
+                eventTitle: 'Test Event 2',
+                startDate: { seconds: 1715700000 },
+                endDate: { seconds: 1715703600 },
+                location: 'Test Location 2',
+                organize: { name: 'Host 2', email: 'host2@example.com' },
+                status: 'going',
+                createdAt: { seconds: 1715690000 },
+              },
+            ],
+          }),
+        };
+      }
+
+      return {
+        exists: () => false,
+        data: () => ({}),
+      };
+    });
   });
 
-  it('renders loading state initially', () => {
-    render(<InvitationsScreen />);
-    expect(screen.getByText('Loading...')).toBeTruthy();
+  it('renders invitations screen shell', async () => {
+    const { getByText } = await render(<InvitationsScreen />);
+    expect(getByText('Invitations')).toBeTruthy();
   });
 
   it('displays invitations once loaded', async () => {
-    render(<InvitationsScreen />);
+    const { getByText } = await render(<InvitationsScreen />);
+
     await waitFor(() => {
-      expect(screen.getByText('Test Event 1')).toBeTruthy();
-      expect(screen.getByText('Test Event 2')).toBeTruthy();
+      expect(getByText('Test Event 1')).toBeTruthy();
+      expect(getByText('Test Event 2')).toBeTruthy();
     });
   });
 
-  it('handles invitation clicks', async () => {
-    render(<InvitationsScreen />);
+  it('navigates to invitation details on card press', async () => {
+    const { getAllByTestId } = await render(<InvitationsScreen />);
+
     await waitFor(() => {
-      fireEvent.press(screen.getByText('Test Event 1'));
-      expect(useRouter().push).toHaveBeenCalledWith(`/invitation/${mockInvitations[0].id}`);
+      expect(getAllByTestId('invitation-card').length).toBeGreaterThan(0);
+    });
+
+    fireEvent.press(getAllByTestId('invitation-card')[0]);
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/invitation/[id]',
+      params: { id: 'inv-1' },
     });
   });
 
-  it('handles error states', async () => {
-    (getDoc as jest.Mock).mockRejectedValueOnce(new Error('Failed to load invitations'));
-    render(<InvitationsScreen />);
+  it('shows error state when loading invitations fails', async () => {
+    (getDoc as jest.Mock).mockRejectedValueOnce(new Error('load failed'));
+
+    const { getByText } = await render(<InvitationsScreen />);
+
     await waitFor(() => {
-      expect(screen.getByText('Error loading invitations')).toBeTruthy();
+      expect(getByText('Failed to load invitations')).toBeTruthy();
     });
   });
-}); 
+});

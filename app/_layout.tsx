@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
+import { View, Text, Pressable, StyleSheet as RNStyleSheet } from 'react-native';
 import { useFrameworkReady } from '@/hooks/useFrameworkReady';
 import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold } from '@expo-google-fonts/inter';
 import { ThemeProvider } from '@/context/ThemeContext';
@@ -10,21 +11,106 @@ import { GroupProvider } from '@/context/GroupContext';
 import { ContactsProvider } from '@/context/ContactsContext';
 import { AuthProvider } from '@/context/AuthContext';
 import { useAuth } from '@/context/AuthContext';
+import { usePathname } from 'expo-router';
+import { getRedirectTarget } from '@/app/routeRedirect';
+
+type RootErrorBoundaryState = {
+  hasError: boolean;
+  message?: string;
+};
+
+class RootErrorBoundary extends React.Component<
+  React.PropsWithChildren,
+  RootErrorBoundaryState
+> {
+  state: RootErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(error: Error): RootErrorBoundaryState {
+    return { hasError: true, message: error.message };
+  }
+
+  componentDidCatch(error: Error) {
+    console.error('Root error boundary caught an error:', error);
+  }
+
+  private handleRetry = () => {
+    this.setState({ hasError: false, message: undefined });
+  };
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <View style={errorStyles.container}>
+          <Text style={errorStyles.title}>Something went wrong</Text>
+          <Text style={errorStyles.body}>
+            {this.state.message || 'An unexpected error occurred.'}
+          </Text>
+          <Pressable style={errorStyles.button} onPress={this.handleRetry}>
+            <Text style={errorStyles.buttonText}>Try again</Text>
+          </Pressable>
+        </View>
+      );
+    }
+
+    return this.props.children;
+  }
+}
+
+const errorStyles = RNStyleSheet.create({
+  container: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#020617',
+    padding: 24,
+  },
+  title: {
+    fontSize: 24,
+    fontFamily: 'Inter_700Bold',
+    color: '#f8fafc',
+    marginBottom: 12,
+    textAlign: 'center',
+  },
+  body: {
+    fontSize: 15,
+    fontFamily: 'Inter_400Regular',
+    color: '#cbd5e1',
+    textAlign: 'center',
+    marginBottom: 18,
+  },
+  button: {
+    paddingVertical: 12,
+    paddingHorizontal: 20,
+    borderRadius: 10,
+    backgroundColor: '#0891b2',
+  },
+  buttonText: {
+    color: '#f8fafc',
+    fontSize: 15,
+    fontFamily: 'Inter_600SemiBold',
+  },
+});
+
 
 function RootLayoutNav() {
-  const { user } = useAuth();
   const segments = useSegments();
   const router = useRouter();
+  const pathname = usePathname();
+  const { user } = useAuth();
+  const firstSegment = segments[0];
+  const inAuthGroup = firstSegment === '(auth)' || firstSegment === 'auth';
+  const inTabsGroup = firstSegment === '(tabs)';
 
   useEffect(() => {
-    const inAuthGroup = segments[0] === '(auth)';
-
-    if (!user && !inAuthGroup) {
+    if (!user && !inAuthGroup && !pathname.startsWith('/auth')) {
       router.replace('/(auth)');
-    } else if (user && inAuthGroup) {
+    } else if (user && !inTabsGroup && !pathname.startsWith('/tabs')) {
       router.replace('/(tabs)');
     }
-  }, [user, segments]);
+  }, [user, inAuthGroup, inTabsGroup, pathname, router]);
+
+  const target = getRedirectTarget(user, firstSegment, pathname);
+  if (target) router.replace(target);
 
   return (
     <>
@@ -67,13 +153,15 @@ export default function RootLayout() {
   }
 
   return (
-    <ThemeProvider children={undefined}>
-      <AuthProvider children={undefined}>
-        <NotificationProvider children={undefined}>
-          <ContactsProvider children={undefined}>
-            <CalendarProvider children={undefined}>
-              <GroupProvider children={undefined}>
-                <RootLayoutNav />
+    <ThemeProvider>
+      <AuthProvider>
+        <NotificationProvider>
+          <ContactsProvider>
+            <CalendarProvider>
+              <GroupProvider>
+                <RootErrorBoundary>
+                  <RootLayoutNav />
+                </RootErrorBoundary>
               </GroupProvider>
             </CalendarProvider>
           </ContactsProvider>

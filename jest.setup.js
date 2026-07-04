@@ -1,6 +1,10 @@
 import '@testing-library/jest-native/extend-expect';
-import jest from 'jest';
-import { View, Text } from 'react-native';
+
+process.env.EXPO_PUBLIC_FIREBASE_API_KEY = process.env.EXPO_PUBLIC_FIREBASE_API_KEY || 'test-api-key';
+process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID = process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID || 'test-project-id';
+process.env.EXPO_PUBLIC_FIREBASE_APP_ID = process.env.EXPO_PUBLIC_FIREBASE_APP_ID || 'test-app-id';
+process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID = process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || 'test-sender-id';
+process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET = process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET || 'test-bucket';
 
 // Mock AsyncStorage
 jest.mock('@react-native-async-storage/async-storage', () => ({
@@ -12,22 +16,29 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 
 // Mock expo-router
 jest.mock('expo-router', () => ({
-  useRouter: () => ({
+  useRouter: jest.fn(() => ({
     push: jest.fn(),
     back: jest.fn(),
     replace: jest.fn(),
-  }),
-  useLocalSearchParams: () => ({ id: '' }),
-  Redirect: ({ href }) => (
-    <View>
-      <Text>Redirected to {href}</Text>
-    </View>
-  ),
+  })),
+  useLocalSearchParams: jest.fn(() => ({ id: '' })),
 }));
 
-// Mock firebase
 jest.mock('firebase/app', () => ({
   initializeApp: jest.fn(),
+}));
+
+jest.mock('firebase/auth', () => ({
+  initializeAuth: jest.fn(),
+  onAuthStateChanged: jest.fn(),
+  signInWithEmailAndPassword: jest.fn(),
+  createUserWithEmailAndPassword: jest.fn(),
+  signOut: jest.fn(),
+  sendPasswordResetEmail: jest.fn(),
+}));
+
+jest.mock('firebase/storage', () => ({
+  getStorage: jest.fn(),
 }));
 
 jest.mock('firebase/firestore', () => ({
@@ -42,9 +53,13 @@ jest.mock('firebase/firestore', () => ({
   getDocs: jest.fn(),
 }));
 
-// Mock expo-calendar
 jest.mock('expo-calendar', () => ({
   requestCalendarPermissionsAsync: jest.fn(),
   getCalendarsAsync: jest.fn(),
   createEventAsync: jest.fn(),
+}));
+
+jest.mock('expo-contacts', () => ({
+  requestPermissionsAsync: jest.fn(),
+  getContactsAsync: jest.fn(),
 }));
