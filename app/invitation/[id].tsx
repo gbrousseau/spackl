@@ -6,7 +6,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import { FIREBASE_FIRESTORE } from '@/firebaseConfig';
-import * as Calendar from 'expo-calendar';
+import * as Calendar from 'expo-calendar/legacy';
 
 type InvitationStatus = 'pending' | 'going' | 'interested' | 'not_interested';
 
@@ -35,6 +35,7 @@ export default function InvitationDetailsScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [updatingStatus, setUpdatingStatus] = useState(false);
+  const [invitationsDocumentId, setInvitationsDocumentId] = useState<string | null>(null);
 
   useEffect(() => {
     loadInvitation();
@@ -45,35 +46,20 @@ export default function InvitationDetailsScreen() {
       setLoading(true);
       setError(null);
 
-      // Try to get invitation from different identifiers
       let invitationDoc = null;
-      let documentId = null;
+      setInvitationsDocumentId(null);
 
-      // First try: user's phone number
       if (user?.phoneNumber) {
-        const phoneRef = doc(FIREBASE_FIRESTORE, 'invitations', user.phoneNumber);
+        const phoneId = user.phoneNumber.replace(/\D/g, '');
+        const phoneRef = doc(FIREBASE_FIRESTORE, 'invitations', phoneId);
         invitationDoc = await getDoc(phoneRef);
-        if (invitationDoc.exists()) {
-          documentId = user.phoneNumber;
-        }
+        if (invitationDoc.exists()) setInvitationsDocumentId(phoneId);
       }
 
-      // Second try: user's email
       if (!invitationDoc?.exists() && user?.email) {
         const emailRef = doc(FIREBASE_FIRESTORE, 'invitations', user.email);
         invitationDoc = await getDoc(emailRef);
-        if (invitationDoc.exists()) {
-          documentId = user.email;
-        }
-      }
-
-      // Third try: fallback phone number
-      if (!invitationDoc?.exists()) {
-        const fallbackRef = doc(FIREBASE_FIRESTORE, 'invitations', '8184810612');
-        invitationDoc = await getDoc(fallbackRef);
-        if (invitationDoc.exists()) {
-          documentId = '8184810612';
-        }
+        if (invitationDoc.exists()) setInvitationsDocumentId(user.email);
       }
 
       if (!invitationDoc?.exists()) {
@@ -83,36 +69,32 @@ export default function InvitationDetailsScreen() {
 
       const invitationData = invitationDoc.data();
       const invitations = invitationData.invitations || [];
-      const targetInvitation = invitations.find((inv: any) => inv.id === id);
+      const targetInvitation = invitations.find((inv: any) => (inv.id ?? inv.eventId) === id);
       
       if (!targetInvitation) {
         setError('Invitation not found');
         return;
       }
       
-      // Get event details
-      const eventRef = doc(FIREBASE_FIRESTORE, 'events', targetInvitation.eventId);
-      const eventDoc = await getDoc(eventRef);
-      
-      if (!eventDoc.exists()) {
+      const eventData = targetInvitation.eventTitle ? targetInvitation :
+        (await getDoc(doc(FIREBASE_FIRESTORE, 'events', targetInvitation.eventId))).data();
+      if (!eventData) {
         setError('Event not found');
         return;
       }
-
-      const eventData = eventDoc.data();
       
       const formattedInvitation: EventInvitation = {
-        id: targetInvitation.id,
+        id: targetInvitation.id ?? targetInvitation.eventId,
         eventId: targetInvitation.eventId,
-        title: eventData.title || 'Untitled Event',
-        description: eventData.description || '',
+        title: eventData.eventTitle || eventData.title || 'Untitled Event',
+        description: eventData.notes || eventData.description || '',
         startDate: eventData.startDate?.toDate?.() || new Date(),
         endDate: eventData.endDate?.toDate?.() || new Date(),
         location: eventData.location || '',
         status: targetInvitation.status || 'pending',
         organizer: {
-          name: eventData.organizer?.name || 'Unknown Organizer',
-          email: eventData.organizer?.email || '',
+          name: eventData.organizer?.name || eventData.attendeeName || 'Unknown Organizer',
+          email: eventData.organizer?.email || eventData.attendeeEmail || '',
         },
         createdAt: targetInvitation.createdAt?.toDate?.() || new Date(),
       };
@@ -130,32 +112,16 @@ export default function InvitationDetailsScreen() {
     try {
       setUpdatingStatus(true);
       setError(null);
+      if (!invitationsDocumentId || !invitation) throw new Error('Invitation not found');
+      const invitationRef = doc(FIREBASE_FIRESTORE, 'invitations', invitationsDocumentId);
+      const invitationDoc = await getDoc(invitationRef);
+      if (!invitationDoc.exists()) throw new Error('Invitation not found');
+      const updatedInvitations = (invitationDoc.data().invitations || []).map((entry: { id?: string; eventId: string; status: InvitationStatus }) =>
+        (entry.id ?? entry.eventId) === invitation.id ? { ...entry, status: newStatus } : entry
+      );
+      await updateDoc(invitationRef, { invitations: updatedInvitations });
 
-      // Try to update invitation in different identifiers
-      let success = false;
-
-      // First try: user's phone number
-      if (user?.phoneNumber) {
-        const phoneRef = doc(FIREBASE_FIRESTORE, 'invitations', user.phoneNumber);
-        await updateDoc(phoneRef, { status: newStatus });
-        success = true;
-      }
-
-      // Second try: user's email
-      if (!success && user?.email) {
-        const emailRef = doc(FIREBASE_FIRESTORE, 'invitations', user.email);
-        await updateDoc(emailRef, { status: newStatus });
-        success = true;
-      }
-
-      // Third try: fallback phone number
-      if (!success) {
-        const fallbackRef = doc(FIREBASE_FIRESTORE, 'invitations', '8184810612');
-        await updateDoc(fallbackRef, { status: newStatus });
-        success = true;
-      }
-
-      if (success && invitation) {
+      if (invitation) {
         setInvitation({ ...invitation, status: newStatus });
 
         // Add to calendar if going or interested

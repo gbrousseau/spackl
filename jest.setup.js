@@ -30,6 +30,8 @@ jest.mock('firebase/app', () => ({
 
 jest.mock('firebase/auth', () => ({
   initializeAuth: jest.fn(),
+  getAuth: jest.fn(),
+  getReactNativePersistence: jest.fn(() => ({})),
   onAuthStateChanged: jest.fn(),
   signInWithEmailAndPassword: jest.fn(),
   createUserWithEmailAndPassword: jest.fn(),
@@ -53,7 +55,7 @@ jest.mock('firebase/firestore', () => ({
   getDocs: jest.fn(),
 }));
 
-jest.mock('expo-calendar', () => ({
+jest.mock('expo-calendar/legacy', () => ({
   requestCalendarPermissionsAsync: jest.fn(),
   getCalendarsAsync: jest.fn(),
   createEventAsync: jest.fn(),

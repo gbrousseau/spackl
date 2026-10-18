@@ -20,7 +20,7 @@ jest.mock('firebase/firestore', () => ({
   updateDoc: jest.fn(),
 }));
 
-jest.mock('expo-calendar', () => ({}));
+jest.mock('expo-calendar/legacy', () => ({}));
 
 import InvitationsScreen from '@/app/(tabs)/invitations';
 

@@ -15,7 +15,7 @@ jest.mock('expo-router', () => {
 
 describe('expo-router manual mock', () => {
   it('should use the mocked Redirect', async () => {
-    const { toJSON } = await render(<Redirect href="/test" />);
+    const { toJSON } = await render(<Redirect href="/home" />);
     expect(toJSON()).toMatchSnapshot();
   });
 });

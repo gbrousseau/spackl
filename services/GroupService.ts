@@ -82,7 +82,7 @@ export class GroupService {
     }
   }
 
-  async addContactsToGroup(groupId: string, contacts: Contact[]): Promise<void> {
+  async addContactsToGroup(groupId: string, contacts: Pick<Contact, 'id'>[]): Promise<void> {
     try {
       const groupRef = doc(this.getGroupsCollection(), groupId);
       const groupDoc = await getDoc(groupRef);

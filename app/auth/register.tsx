@@ -2,14 +2,10 @@ import { useState } from 'react';
 import { View, Text, TextInput, StyleSheet, Pressable, Image, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Mail, Lock, Eye, EyeOff, User, Phone, Check } from 'lucide-react-native';
-import * as WebBrowser from 'expo-web-browser';
-import * as Google from 'expo-auth-session/providers/google';
 import { createUserWithEmailAndPassword, updateProfile } from 'firebase/auth';
 import { FIREBASE_AUTH } from '@/firebaseConfig';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
-
-WebBrowser.maybeCompleteAuthSession();
 
 type ValidationErrors = {
   firstName?: string;
@@ -38,14 +34,8 @@ export default function RegisterScreen() {
   const [loading, setLoading] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(false);
   const router = useRouter();
-  const { signIn } = useAuth();
+  const { signInWithGoogle } = useAuth();
   const { isDark } = useTheme();
-
-  const [_, response, promptAsync] = Google.useAuthRequest({
-    webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
-    expoClientId: process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID,
-    androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
-  });
 
   const validateForm = () => {
     const newErrors: ValidationErrors = {};
@@ -116,8 +106,6 @@ export default function RegisterScreen() {
         displayName: `${formData.firstName} ${formData.lastName}`,
       });
 
-      // Sign in the user
-      await signIn('dummy-token');
       router.replace('/(tabs)');
     } catch (error: any) {
       let errorMessage = 'Registration failed. Please try again.';
@@ -151,11 +139,7 @@ export default function RegisterScreen() {
 
   const handleGoogleSignUp = async () => {
     try {
-      const result = await promptAsync();
-      if (result?.type === 'success') {
-        await signIn('google-token');
-        router.replace('/(tabs)');
-      }
+      await signInWithGoogle();
     } catch (err) {
       console.error('Google sign up error:', err);
       setErrors({ email: 'Google sign up failed. Please try again.' });
@@ -396,8 +380,7 @@ export default function RegisterScreen() {
 
         <Pressable
           style={[styles.googleButton, isDark && styles.googleButtonDark]}
-          onPress={handleGoogleSignUp}
-          disabled={!_}>
+          onPress={handleGoogleSignUp}>
           <Image
             source={{ uri: 'https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg' }}
             style={styles.googleIcon}
@@ -438,7 +421,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
   },
   overlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(15, 23, 42, 0.7)',
   },
   overlayDark: {

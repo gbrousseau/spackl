@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react';
 import { View, Text, StyleSheet, ScrollView, Pressable, Platform, ActivityIndicator, Animated } from 'react-native';
 import { useRouter } from 'expo-router';
-import * as Calendar from 'expo-calendar';
+import * as Calendar from 'expo-calendar/legacy';
 import { format, parseISO, startOfDay, endOfDay, addDays, addMonths, subMonths, startOfMonth, endOfMonth, eachDayOfInterval, isSameMonth, isSameDay, isToday, isPast, startOfWeek, endOfWeek } from 'date-fns';
 import { Calendar as CalendarIcon, MapPin, Users, Plus, CircleAlert as AlertCircle, ChevronLeft, ChevronRight, ArrowLeft } from 'lucide-react-native';
 import { useTheme } from '@/context/ThemeContext';

@@ -312,6 +312,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signInWithGoogle = async () => {
+    const googleSignIn = getGoogleSignInModule();
     try {
       setLoading(true);
       setError(null);
@@ -321,13 +322,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const googleSignIn = getGoogleSignInModule();
       if (!googleSignIn) {
         setError('Google Sign-In native module is unavailable. Build and install a development build.');
         return;
       }
 
-      const { GoogleSignin, statusCodes } = googleSignIn;
+      const { GoogleSignin } = googleSignIn;
 
       if (!googleSignInConfigured) {
         GoogleSignin.configure({
@@ -376,11 +376,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
       }
     } catch (error: any) {
-      if (error.code === statusCodes.SIGN_IN_CANCELLED) {
+      if (error.code === googleSignIn?.statusCodes.SIGN_IN_CANCELLED) {
         setError('Sign in was cancelled');
-      } else if (error.code === statusCodes.IN_PROGRESS) {
+      } else if (error.code === googleSignIn?.statusCodes.IN_PROGRESS) {
         setError('Sign in is already in progress');
-      } else if (error.code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
+      } else if (error.code === googleSignIn?.statusCodes.PLAY_SERVICES_NOT_AVAILABLE) {
         setError('Play services not available or outdated');
       } else {
         setError('Something went wrong with Google sign in');

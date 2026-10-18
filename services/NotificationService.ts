@@ -40,6 +40,8 @@ export class NotificationService {
       // Configure notification handler
       Notifications.setNotificationHandler({
         handleNotification: async () => ({
+          shouldShowBanner: true,
+          shouldShowList: true,
           shouldShowAlert: true,
           shouldPlaySound: true,
           shouldSetBadge: true,
@@ -143,7 +145,6 @@ export class NotificationService {
           allowAlert: true,
           allowBadge: true,
           allowSound: true,
-          allowAnnouncements: true,
         },
       });
 
@@ -246,6 +247,79 @@ export class NotificationService {
         systemEnabled: false,
         permissionsGranted: false,
       };
+    }
+  }
+
+  // Identifier prefix lets cancelEventReminders find every reminder for an event
+  private reminderIdentifier(eventId: string, minutesBefore: number): string {
+    return `event-${eventId}-${minutesBefore}`;
+  }
+
+  async scheduleEventReminder(
+    eventId: string,
+    title: string,
+    startDate: Date,
+    location?: string
+  ): Promise<void> {
+    if (Platform.OS === 'web') {
+      return;
+    }
+
+    try {
+      const prefs = await this.loadPreferences();
+      if (!prefs.pushEnabled || !prefs.eventReminders) {
+        return;
+      }
+
+      // Clear any existing reminders for this event before scheduling new ones
+      await this.cancelEventReminders(eventId);
+
+      for (const minutesBefore of prefs.reminderTimes) {
+        const triggerDate = new Date(startDate.getTime() - minutesBefore * 60 * 1000);
+        if (triggerDate.getTime() <= Date.now()) {
+          continue;
+        }
+
+        await Notifications.scheduleNotificationAsync({
+          identifier: this.reminderIdentifier(eventId, minutesBefore),
+          content: {
+            title,
+            body: location
+              ? `Starting soon at ${location}`
+              : 'Starting soon',
+            sound: prefs.soundEnabled,
+            data: { eventId },
+          },
+          trigger: { type: Notifications.SchedulableTriggerInputTypes.DATE, date: triggerDate },
+        });
+      }
+    } catch (error) {
+      console.error('Error scheduling event reminder:', error);
+      throw new Error('Failed to schedule reminder');
+    }
+  }
+
+  async cancelEventReminders(eventId: string): Promise<void> {
+    if (Platform.OS === 'web') {
+      return;
+    }
+
+    try {
+      const scheduled = await Notifications.getAllScheduledNotificationsAsync();
+      const matching = scheduled.filter(
+        (notification) =>
+          notification.content.data?.eventId === eventId ||
+          notification.identifier.startsWith(`event-${eventId}-`)
+      );
+
+      await Promise.all(
+        matching.map((notification) =>
+          Notifications.cancelScheduledNotificationAsync(notification.identifier)
+        )
+      );
+    } catch (error) {
+      console.error('Error canceling event reminders:', error);
+      throw new Error('Failed to cancel reminders');
     }
   }
 }

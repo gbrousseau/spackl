@@ -5,7 +5,7 @@ jest.mock('react-native', () => ({
   Platform: { OS: 'web' },
 }));
 
-jest.mock('expo-calendar', () => ({
+jest.mock('expo-calendar/legacy', () => ({
   Availability: { BUSY: 'BUSY' },
   EventStatus: { CONFIRMED: 'CONFIRMED' },
 }));

@@ -3,7 +3,7 @@
 exports[`expo-router manual mock should use the mocked Redirect 1`] = `
 <View>
   <Text>
-    Redirected to /test
+    Redirected to /home
   </Text>
 </View>
 `;

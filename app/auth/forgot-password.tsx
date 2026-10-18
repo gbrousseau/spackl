@@ -38,10 +38,14 @@ export default function ForgotPasswordScreen() {
       await sendPasswordResetEmail(FIREBASE_AUTH, email.trim());
       
       setStatus('success');
-    } catch (err: any) {
+    } catch (err: unknown) {
       setStatus('error');
+      const errorCode = typeof err === 'object' && err !== null && 'code' in err
+        ? String(err.code)
+        : undefined;
+      console.error('Password reset email failed:', errorCode ?? err);
 
-      switch (err?.code) {
+      switch (errorCode) {
         case 'auth/invalid-email':
           setError('Please enter a valid email address');
           break;
@@ -51,8 +55,21 @@ export default function ForgotPasswordScreen() {
         case 'auth/too-many-requests':
           setError('Too many attempts. Please try again later.');
           break;
+        case 'auth/operation-not-allowed':
+          setError('Password reset email is disabled. Enable Email/Password in Firebase Console under Authentication > Sign-in method.');
+          break;
+        case 'auth/quota-exceeded':
+          setError('Firebase email quota has been reached. Try again later or check your Firebase plan.');
+          break;
+        case 'auth/network-request-failed':
+          setError('Could not reach Firebase. Check your internet connection and try again.');
+          break;
+        case 'auth/invalid-api-key':
+        case 'auth/app-not-authorized':
+          setError('This app is not authorized to use Firebase Authentication. Check the Firebase app configuration and API key restrictions.');
+          break;
         default:
-          setError('Failed to send reset instructions. Please try again.');
+          setError(`Failed to send reset instructions${errorCode ? ` (${errorCode})` : ''}. Check Firebase Authentication email settings and try again.`);
       }
     } finally {
       setLoading(false);
@@ -201,7 +218,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
   },
   overlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(15, 23, 42, 0.7)',
   },
   overlayDark: {

@@ -1,4 +1,4 @@
-import { getRedirectTarget } from '@/app/routeRedirect';
+import { getRedirectTarget } from '@/lib/routeRedirect';
 
 describe('getRedirectTarget', () => {
     it('redirects unauthenticated users to auth', () => {

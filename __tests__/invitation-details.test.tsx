@@ -16,7 +16,7 @@ jest.mock('firebase/firestore', () => ({
 jest.mock('@/context/AuthContext');
 jest.mock('@/context/ThemeContext');
 
-jest.mock('expo-calendar', () => ({
+jest.mock('expo-calendar/legacy', () => ({
   EntityTypes: { EVENT: 'event' },
   requestCalendarPermissionsAsync: jest.fn().mockResolvedValue({ status: 'granted' }),
   getCalendarsAsync: jest.fn().mockResolvedValue([{ id: 'primary', isPrimary: true }]),
@@ -39,32 +39,22 @@ describe('InvitationDetailsScreen', () => {
     }));
 
     (getDoc as jest.Mock).mockImplementation(async (ref: { path: string }) => {
-      if (ref.path === 'invitations/+1234567890') {
+      if (ref.path === 'invitations/1234567890') {
         return {
           exists: () => true,
           data: () => ({
             invitations: [
               {
-                id: 'inv-1',
-                eventId: 'evt-1',
+                eventId: 'inv-1',
+                eventTitle: 'Test Event',
+                notes: 'Test Description',
+                location: 'Test Location',
+                startDate: { toDate: () => new Date('2025-01-01T12:00:00Z') },
+                endDate: { toDate: () => new Date('2025-01-01T13:00:00Z') },
                 status: 'pending',
                 createdAt: { toDate: () => new Date('2025-01-01T00:00:00Z') },
               },
             ],
-          }),
-        };
-      }
-
-      if (ref.path === 'events/evt-1') {
-        return {
-          exists: () => true,
-          data: () => ({
-            title: 'Test Event',
-            description: 'Test Description',
-            location: 'Test Location',
-            startDate: { toDate: () => new Date('2025-01-01T12:00:00Z') },
-            endDate: { toDate: () => new Date('2025-01-01T13:00:00Z') },
-            organizer: { name: 'Test Organizer', email: 'host@example.com' },
           }),
         };
       }
@@ -89,7 +79,7 @@ describe('InvitationDetailsScreen', () => {
       expect(getByText('Test Event')).toBeTruthy();
       expect(getByText('Test Description')).toBeTruthy();
       expect(getByText('Test Location')).toBeTruthy();
-      expect(getByText('Organized by: Test Organizer')).toBeTruthy();
+      expect(getByText('Organized by: Unknown Organizer')).toBeTruthy();
     });
   });
 
@@ -103,7 +93,10 @@ describe('InvitationDetailsScreen', () => {
     fireEvent.press(getByText('Going'));
 
     await waitFor(() => {
-      expect(updateDoc).toHaveBeenCalledWith(expect.any(Object), { status: 'going' });
+      expect(updateDoc).toHaveBeenCalledWith(
+        expect.objectContaining({ path: 'invitations/1234567890' }),
+        expect.objectContaining({ invitations: [expect.objectContaining({ eventId: 'inv-1', status: 'going' })] })
+      );
     });
   });
 

@@ -1,4 +1,4 @@
-package com.spackl.app
+package com.hammer.spacklapp
 
 import android.app.Application
 import android.content.res.Configuration

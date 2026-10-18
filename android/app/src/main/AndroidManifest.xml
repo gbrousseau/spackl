@@ -41,6 +41,7 @@
         <category android:name="android.intent.category.DEFAULT"/>
         <category android:name="android.intent.category.BROWSABLE"/>
         <data android:scheme="spackl"/>
+        <data android:scheme="exp+spackl-app"/>
       </intent-filter>
     </activity>
   </application>

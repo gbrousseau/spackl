@@ -2,12 +2,8 @@ import { useState } from 'react';
 import { View, Text, TextInput, StyleSheet, Pressable, Image, Platform, ScrollView } from 'react-native';
 import { useRouter } from 'expo-router';
 import { Mail, Lock, Eye, EyeOff } from 'lucide-react-native';
-import * as WebBrowser from 'expo-web-browser';
-import * as Google from 'expo-auth-session/providers/google';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
-
-WebBrowser.maybeCompleteAuthSession();
 
 export default function LoginScreen() {
   const [email, setEmail] = useState('');
@@ -17,14 +13,8 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [loginAttempts, setLoginAttempts] = useState(0);
   const router = useRouter();
-  const { signIn } = useAuth();
+  const { signIn, signInWithGoogle } = useAuth();
   const { isDark } = useTheme();
-
-  const [_, response, promptAsync] = Google.useAuthRequest({
-    webClientId: process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID,
-    expoClientId: process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID,
-    androidClientId: process.env.EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID,
-  });
 
   const validateEmail = (email: string) => {
     const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -98,10 +88,7 @@ export default function LoginScreen() {
 
   const handleGoogleLogin = async () => {
     try {
-      const result = await promptAsync();
-      if (result?.type === 'success' && result.authentication) {
-        await signIn('google-token', result.authentication.accessToken);
-      }
+      await signInWithGoogle();
     } catch (err) {
       setError('Google sign in failed. Please try again.');
     }
@@ -232,8 +219,7 @@ export default function LoginScreen() {
 
           <Pressable
             style={[styles.googleButton, isDark && styles.googleButtonDark]}
-            onPress={handleGoogleLogin}
-            disabled={!_}>
+            onPress={handleGoogleLogin}>
             <Image
               source={{ uri: 'https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg' }}
               style={styles.googleIcon}
@@ -275,7 +261,7 @@ const styles = StyleSheet.create({
     position: 'absolute',
   },
   overlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(15, 23, 42, 0.7)',
   },
   overlayDark: {

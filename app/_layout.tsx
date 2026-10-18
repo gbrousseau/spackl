@@ -12,7 +12,6 @@ import { ContactsProvider } from '@/context/ContactsContext';
 import { AuthProvider } from '@/context/AuthContext';
 import { useAuth } from '@/context/AuthContext';
 import { usePathname } from 'expo-router';
-import { getRedirectTarget } from '@/app/routeRedirect';
 
 type RootErrorBoundaryState = {
   hasError: boolean;
@@ -108,9 +107,6 @@ function RootLayoutNav() {
       router.replace('/(tabs)');
     }
   }, [user, inAuthGroup, inTabsGroup, pathname, router]);
-
-  const target = getRedirectTarget(user, firstSegment, pathname);
-  if (target) router.replace(target);
 
   return (
     <>

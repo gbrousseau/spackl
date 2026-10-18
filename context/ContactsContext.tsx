@@ -3,7 +3,7 @@ import * as Contacts from 'expo-contacts';
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-type Contact = {
+export type Contact = {
   id: string;
   name: string;
   email?: string;

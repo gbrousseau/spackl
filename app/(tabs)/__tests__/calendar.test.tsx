@@ -6,7 +6,7 @@ import { useLocalSearchParams } from 'expo-router';
 import { useTheme } from '@/context/ThemeContext';
 import { useCalendar } from '@/context/CalendarContext';
 import { useEventSync } from '@/hooks/useEventSync';
-import * as Calendar from 'expo-calendar';
+import * as Calendar from 'expo-calendar/legacy';
 
 jest.mock('expo-router', () => ({
   useRouter: jest.fn(() => ({ back: jest.fn() })),
@@ -39,7 +39,7 @@ jest.mock('expo-contacts', () => ({
   getContactsAsync: jest.fn().mockResolvedValue({ data: [] }),
 }));
 
-jest.mock('expo-calendar', () => ({
+jest.mock('expo-calendar/legacy', () => ({
   EntityTypes: { EVENT: 'event' },
   requestCalendarPermissionsAsync: jest.fn(),
   getCalendarsAsync: jest.fn(),

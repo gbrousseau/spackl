@@ -5,12 +5,10 @@ import * as SMS from 'expo-sms';
 import * as Device from 'expo-device';
 import { Share2, User, Search, X, Plus, RefreshCw } from 'lucide-react-native';
 import { useTheme } from '@/context/ThemeContext';
-import { useRouter } from 'expo-router';
-import { collection, doc, getDoc, setDoc, deleteDoc, query, where, getDocs, arrayUnion, updateDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, setDoc, deleteDoc, query, where, getDocs, updateDoc, deleteField } from 'firebase/firestore';
 import { FIREBASE_FIRESTORE } from '@/firebaseConfig';
 import { useAuth } from '@/context/AuthContext';
 import { SharedCalendars } from '@/components/SharedCalendars';
-import { FIREBASE_AUTH } from '@/firebaseConfig';
 
 type Contact = {
   id: string;
@@ -41,8 +39,7 @@ export default function ContactsScreen() {
   const [sharedCount, setSharedCount] = useState(0);
   const [fabAnim] = useState(new Animated.Value(1));
   const { isDark } = useTheme();
-  const router = useRouter();
-  const { user, phoneInfo } = useAuth();
+  const { user } = useAuth();
   const [sharedCalendars, setSharedCalendars] = useState<Record<string, { status: string; sharedAt?: Date; lastUpdated?: Date }>>({});
   const [checkingSharedStatus, setCheckingSharedStatus] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -83,17 +80,13 @@ export default function ContactsScreen() {
   // 2 seconds
   useEffect(() => {
     loadContacts();
-    loadSharedCalendars();
     loadSharedWithMe();
   }, [user]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      await Promise.all([
-        loadContacts(),
-        loadSharedCalendars()
-      ]);
+      await loadContacts();
     } catch (err) {
       console.error('Error refreshing:', err);
       setError('Failed to refresh data');
@@ -207,11 +200,14 @@ export default function ContactsScreen() {
             const sharedCalendarRef = doc(FIREBASE_FIRESTORE, 'sharedCalendars', cleanPhoneNumber);
             const sharedCalendarDoc = await getDoc(sharedCalendarRef);
 
-            const isShared = sharedCalendarDoc.exists() && sharedCalendarDoc.data().status === 'accepted';
+            const ownShare = sharedCalendarDoc.exists() ? sharedCalendarDoc.data()[user?.uid ?? ''] : null;
+            const isShared = ownShare?.status === 'active' || ownShare?.status === 'accepted';
             return {
               ...contact,
               shared: isShared,
-              sharedStatus: isShared ? 'shared' as const : 'not_shared' as const
+              sharedStatus: isShared ? 'shared' as const : 'not_shared' as const,
+              sharedAt: ownShare?.sharedAt?.toDate?.(),
+              lastUpdated: ownShare?.lastUpdated?.toDate?.(),
             };
           } catch (err) {
             console.error(`Error checking shared status for ${contact.name}:`, err);
@@ -222,6 +218,13 @@ export default function ContactsScreen() {
 
       setContacts(contactsWithSharedStatus);
       setSharedCount(contactsWithSharedStatus.filter(contact => contact.sharedStatus === 'shared').length);
+      setSharedCalendars(Object.fromEntries(contactsWithSharedStatus
+        .filter(contact => contact.sharedStatus === 'shared' && contact.phoneNumbers?.[0]?.number)
+        .map(contact => [contact.phoneNumbers![0].number!.replace(/\D/g, ''), {
+          status: 'active',
+          sharedAt: contact.sharedAt,
+          lastUpdated: contact.lastUpdated,
+        }])));
     } catch (err) {
       setError('Failed to load contacts');
       console.error('Error loading contacts:', err);
@@ -231,34 +234,15 @@ export default function ContactsScreen() {
     }
   };
 
-  const loadSharedCalendars = async () => {
-    try {
-      const sharedCalendarsRef = collection(FIREBASE_FIRESTORE, 'sharedCalendars');
-      const q = query(sharedCalendarsRef, where('sharedBy', '==', user?.uid));
-      const querySnapshot = await getDocs(q);
-
-      const sharedCalendarsData: Record<string, { status: string; sharedAt?: Date; lastUpdated?: Date }> = {};
-      querySnapshot.forEach((doc) => {
-        const data = doc.data();
-        sharedCalendarsData[data.contactPhone] = {
-          status: data.status,
-          sharedAt: data.sharedAt?.toDate(),
-          lastUpdated: data.lastUpdated?.toDate(),
-        };
-      });
-
-      setSharedCalendars(sharedCalendarsData);
-    } catch (err) {
-      console.error('Error loading shared calendars:', err);
-    }
-  };
-
   const loadSharedWithMe = async () => {
-    if (!user || !phoneInfo?.phoneNumber) return;
+    if (!user?.phoneNumber) {
+      setSharedWithMe([]);
+      return;
+    }
 
     setLoadingSharedWithMe(true);
     try {
-      const cleanPhoneNumber = phoneInfo.phoneNumber.replace(/\D/g, '');
+      const cleanPhoneNumber = user.phoneNumber.replace(/\D/g, '');
       const sharedCalendarsRef = doc(FIREBASE_FIRESTORE, 'sharedCalendars', cleanPhoneNumber);
       const sharedCalendarsDoc = await getDoc(sharedCalendarsRef);
 
@@ -294,19 +278,12 @@ export default function ContactsScreen() {
       return;
     }
     
-      const user = FIREBASE_AUTH.currentUser;
       if (!user) {
         setError('User not authenticated');
         return;
       }
 
       const formattedPhoneNumber = contact.phoneNumbers[0].number.replace(/\D/g, '');
-
-      // Check if contact exists in users collection
-      const usersRef = collection(FIREBASE_FIRESTORE, 'users');
-      const userQuery = query(usersRef, where('phoneNumber', '==', formattedPhoneNumber));
-      const userSnapshot = await getDocs(userQuery);
-      const contactExists = !userSnapshot.empty;
 
       // Get user's device info
       const deviceInfo = {
@@ -321,7 +298,7 @@ export default function ContactsScreen() {
 
       // Get events to share
       const eventsRef = collection(FIREBASE_FIRESTORE, 'events');
-      const eventsQuery = query(eventsRef, where('userId', '==', user.uid));
+      const eventsQuery = query(eventsRef, where('createdBy', '==', user.uid));
       const eventsSnapshot = await getDocs(eventsQuery);
       const events = eventsSnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
 
@@ -330,6 +307,7 @@ export default function ContactsScreen() {
       const sharedCalendarData = {
         [user.uid]: { // Store under the sharing user's ID
           sharedBy: user.uid,
+          sharedByName: user.displayName || 'Unknown User',
           sharedAt: new Date(),
           lastUpdated: new Date(),
           status: 'active',
@@ -340,57 +318,7 @@ export default function ContactsScreen() {
         }
       };
 
-      // Check if shared calendar already exists
-      const sharedCalendarDoc = await getDoc(sharedCalendarRef);
-      if (sharedCalendarDoc.exists()) {
-        const existingData = sharedCalendarDoc.data();
-        // Merge existing data with new data, maintaining the structure
-        await updateDoc(sharedCalendarRef, {
-          ...existingData,
-          [user.uid]: sharedCalendarData[user.uid]
-        });
-      } else {
-        await setDoc(sharedCalendarRef, sharedCalendarData);
-      }
-
-      // Save to sharedContacts collection
-      const sharedContactsRef = doc(FIREBASE_FIRESTORE, 'sharedContacts', user.uid);
-      const sharedContactsDoc = await getDoc(sharedContactsRef);
-
-      if (sharedContactsDoc.exists()) {
-        const existingContacts = sharedContactsDoc.data().contacts || [];
-        type SharedContact = {
-          contactId: string;
-          contactName: string;
-          phoneNumber: string;
-          sharedAt: Date;
-        };
-
-        const contactExists = existingContacts.some((c: SharedContact) =>
-          c.contactId === contact.id ||
-          (c.phoneNumber && c.phoneNumber === formattedPhoneNumber)
-        );
-
-        if (!contactExists) {
-          await updateDoc(sharedContactsRef, {
-            contacts: arrayUnion({
-              contactId: contact.id,
-              contactName: contact.name,
-              phoneNumber: formattedPhoneNumber,
-              sharedAt: new Date()
-            })
-          });
-        }
-      } else {
-        await setDoc(sharedContactsRef, {
-          contacts: [{
-            contactId: contact.id,
-            contactName: contact.name,
-            phoneNumber: formattedPhoneNumber,
-            sharedAt: new Date()
-          }]
-        });
-      }
+      await setDoc(sharedCalendarRef, sharedCalendarData, { merge: true });
 
       // Update UI
       setContacts(prev =>
@@ -401,8 +329,7 @@ export default function ContactsScreen() {
         )
       );
 
-      // Send SMS only if contact doesn't exist in users collection
-      if (Platform.OS !== 'web' && !contactExists) {
+      if (Platform.OS !== 'web') {
         const message = `Hi! I've shared my calendar with you. Download Spackl to view it: https://spackl.app`;
         const { result } = await SMS.sendSMSAsync([formattedPhoneNumber], message);
 
@@ -427,8 +354,8 @@ export default function ContactsScreen() {
 
       const cleanPhoneNumber = recipientPhoneNumber.replace(/\D/g, '');
       const sharedCalendarRef = doc(FIREBASE_FIRESTORE, 'sharedCalendars', cleanPhoneNumber);
-
-      await deleteDoc(sharedCalendarRef);
+      if (!user) return;
+      await updateDoc(sharedCalendarRef, { [user.uid]: deleteField() });
 
       // Update UI
         setContacts(prev => 
@@ -472,10 +399,6 @@ export default function ContactsScreen() {
     }
   };
 
-  const handleAvatarPress = (contact: Contact) => {
-    router.push(`/contact/${contact.id}`);
-  };
-
   const filteredContacts = useMemo(() => {
     if (!searchQuery.trim()) return contacts;
     
@@ -489,7 +412,9 @@ export default function ContactsScreen() {
   const renderContactCard = ({ item }: { item: Contact & { sharedStatus: 'checking' | 'shared' | 'not_shared' | 'error' } }) => (
     <View style={[styles.contactCard, isDark && styles.contactCardDark]}>
       <Pressable
-        onPress={() => handleAvatarPress(item)}
+        accessibilityRole="button"
+        accessibilityLabel={`View ${item.name}'s profile`}
+        onPress={() => handleContactPress(item)}
         style={styles.avatarContainer}>
         {item.imageAvailable && item.image ? (
           <Image source={{ uri: item.image.uri }} style={styles.avatar} />
@@ -573,6 +498,8 @@ export default function ContactsScreen() {
         )}
       </View>
       <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${item.sharedStatus === 'shared' ? 'Unshare' : 'Share'} calendar with ${item.name}`}
         style={[
           styles.shareButton,
           item.sharedStatus === 'shared' && styles.shareButtonActive,
@@ -849,7 +776,7 @@ export default function ContactsScreen() {
             Calendars Shared With You
           </Text>
           <Text style={[styles.emptyText, isDark && styles.textMuted]}>
-            No calendars have been shared with you yet
+            {user?.phoneNumber ? 'No calendars have been shared with you yet' : 'Link a verified phone number to receive shared calendars'}
           </Text>
         </View>
       );

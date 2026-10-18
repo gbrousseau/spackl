@@ -1,7 +1,7 @@
 export default {
   expo: {
     name: 'Spackl',
-    slug: 'spackl',
+    slug: 'spackl-app',
     version: '1.0.0',
     orientation: 'portrait',
     icon: './assets/images/icon.png',
@@ -11,6 +11,8 @@ export default {
     owner: 'gbrousseau',
     plugins: [
       'expo-router',
+      'expo-web-browser',
+      '@react-native-google-signin/google-signin',
       [
         'expo-notifications',
         {
@@ -27,12 +29,14 @@ export default {
     ios: {
       supportsTablet: true,
       bundleIdentifier: 'com.spackl.app',
+      googleServicesFile: './GoogleService-Info.plist',
       infoPlist: {
         UIBackgroundModes: ['remote-notification'],
       },
     },
     android: {
-      package: 'com.spackl.app',
+      package: 'com.hammer.spacklapp',
+      googleServicesFile: './google-services.json',
       versionCode: 1,
       adaptiveIcon: {
         foregroundImage: './assets/images/adaptive-icon.png',

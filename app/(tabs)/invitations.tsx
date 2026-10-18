@@ -7,7 +7,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import { updateDoc, doc, getDoc, setDoc } from 'firebase/firestore';
 import { FIREBASE_FIRESTORE } from '@/firebaseConfig';
-import * as ExpoCalendar from 'expo-calendar';
+import * as ExpoCalendar from 'expo-calendar/legacy';
 
 type InvitationStatus = 'pending' | 'going' | 'interested' | 'not_interested';
 
@@ -90,6 +90,7 @@ export default function InvitationsScreen() {
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [invitationsDocumentId, setInvitationsDocumentId] = useState<string | null>(null);
 
   useEffect(() => {
     if (user) {
@@ -106,36 +107,21 @@ export default function InvitationsScreen() {
     try {
       setLoading(true);
       setError(null);
+      setInvitationsDocumentId(null);
 
-      // Try to get invitations in priority order
+      // Invitations are stored by digits-only phone number at the top level.
       let userInvitationsDoc = null;
-      let documentId = null;
-
-      // First try: user's phone number
       if (user.phoneNumber) {
-        const phoneRef = doc(FIREBASE_FIRESTORE, 'users', user.phoneNumber, 'invitations', 'all');
+        const phoneId = user.phoneNumber.replace(/\D/g, '');
+        const phoneRef = doc(FIREBASE_FIRESTORE, 'invitations', phoneId);
         userInvitationsDoc = await getDoc(phoneRef);
-        if (userInvitationsDoc.exists()) {
-          documentId = user.phoneNumber;
-        }
+        if (userInvitationsDoc.exists()) setInvitationsDocumentId(phoneId);
       }
 
-      // Second try: user's email
       if (!userInvitationsDoc?.exists() && user.email) {
-        const emailRef = doc(FIREBASE_FIRESTORE, 'users', user.email, 'invitations', 'all');
+        const emailRef = doc(FIREBASE_FIRESTORE, 'invitations', user.email);
         userInvitationsDoc = await getDoc(emailRef);
-        if (userInvitationsDoc.exists()) {
-          documentId = user.email;
-        }
-      }
-
-      // Third try: fallback phone number
-      if (!userInvitationsDoc?.exists()) {
-        const fallbackRef = doc(FIREBASE_FIRESTORE, 'users', '8184810612', 'invitations', 'all');
-        userInvitationsDoc = await getDoc(fallbackRef);
-        if (userInvitationsDoc.exists()) {
-          documentId = '8184810612';
-        }
+        if (userInvitationsDoc.exists()) setInvitationsDocumentId(user.email);
       }
 
       const loadedInvitations: GroupedInvitations = {
@@ -151,7 +137,7 @@ export default function InvitationsScreen() {
 
         // Process each invitation
         for (const invitation of invitations) {
-          const mappedInvitation = mapJsonToEventInvitation(invitation, invitation.id);
+          const mappedInvitation = mapJsonToEventInvitation(invitation, invitation.id ?? invitation.eventId);
           loadedInvitations[mappedInvitation.status].push(mappedInvitation);
         }
       }
@@ -173,29 +159,26 @@ export default function InvitationsScreen() {
   };
 
   const updateInvitationStatus = async (invitationId: string, status: InvitationStatus) => {
-    if (!user?.email) return;
+    if (!invitationsDocumentId) return;
 
     try {
       setError(null);
       
-      // Get the user's invitations document
-      const userInvitationsRef = doc(FIREBASE_FIRESTORE, 'invitations', user.email);
+      const userInvitationsRef = doc(FIREBASE_FIRESTORE, 'invitations', invitationsDocumentId);
       const userInvitationsDoc = await getDoc(userInvitationsRef);
 
       if (!userInvitationsDoc.exists()) {
         throw new Error('No invitations found');
       }
 
-      const userData = userInvitationsDoc.data() as UserInvitations;
-      
-      // Update the status of the specific invitation
-      const updatedEvents = userData.events.map(event => 
-        event.id === invitationId ? { ...event, status } : event
+      const userData = userInvitationsDoc.data();
+      const updatedInvitations = (userData.invitations || []).map((invitation: { id?: string; eventId: string; status: InvitationStatus }) =>
+        (invitation.id ?? invitation.eventId) === invitationId ? { ...invitation, status } : invitation
       );
 
       // Update Firestore
       await updateDoc(userInvitationsRef, {
-        events: updatedEvents,
+        invitations: updatedInvitations,
         updatedAt: new Date(),
       });
 

@@ -1,5 +1,5 @@
 import { Platform } from 'react-native';
-import * as Calendar from 'expo-calendar';
+import * as Calendar from 'expo-calendar/legacy';
 import { collection, doc, updateDoc, arrayUnion, getDoc, setDoc, Timestamp, deleteDoc } from 'firebase/firestore';
 import { FIREBASE_FIRESTORE } from '@/firebaseConfig';
 
@@ -184,7 +184,7 @@ export class EventService {
     }
   }
 
-  private async saveToLocalCalendar(eventDetails: EventDetails): Promise<Calendar.Event | null> {
+  private async saveToLocalCalendar(eventDetails: EventDetails): Promise<Awaited<ReturnType<typeof Calendar.getEventAsync>> | null> {
     if (Platform.OS === 'web') {
       // Return mock data for web platform
       return {

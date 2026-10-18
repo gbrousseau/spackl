@@ -13,7 +13,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { doc, getDoc, updateDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
 import { FIREBASE_FIRESTORE } from '@/firebaseConfig';
 import { useAuth } from '@/context/AuthContext';
-import * as Calendar from 'expo-calendar';
+import * as Calendar from 'expo-calendar/legacy';
 import { MaterialIcons } from '@expo/vector-icons';
 import { format, parseISO } from 'date-fns';
 import { CalendarView } from './CalendarView';
@@ -41,7 +41,7 @@ type SharedCalendar = {
 
 export function SharedCalendars() {
   const { isDark } = useTheme();
-  const { user, phoneInfo } = useAuth();
+  const { user } = useAuth();
   const [sharedCalendars, setSharedCalendars] = useState<SharedCalendar[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -49,9 +49,12 @@ export function SharedCalendars() {
 
   const loadSharedCalendars = async () => {
     try {
-      if (!user || !phoneInfo?.phoneNumber) return;
+      if (!user?.phoneNumber) {
+        setSharedCalendars([]);
+        return;
+      }
 
-      const sharedCalendarsRef = doc(FIREBASE_FIRESTORE, 'sharedCalendars', phoneInfo.phoneNumber);
+      const sharedCalendarsRef = doc(FIREBASE_FIRESTORE, 'sharedCalendars', user.phoneNumber.replace(/\D/g, ''));
       const sharedCalendarsDoc = await getDoc(sharedCalendarsRef);
 
       if (sharedCalendarsDoc.exists()) {
@@ -59,16 +62,12 @@ export function SharedCalendars() {
         const calendars: SharedCalendar[] = [];
 
         for (const [sharedBy, calendarData] of Object.entries(data)) {
-          if (sharedBy === 'metadata') continue;
-
-          const userRef = doc(FIREBASE_FIRESTORE, 'users', sharedBy);
-          const userDoc = await getDoc(userRef);
-          const userName = userDoc.exists() ? userDoc.data().displayName : 'Unknown User';
+          if (sharedBy === 'metadata' || sharedBy === 'status') continue;
 
           calendars.push({
             sharedBy,
             sharedByPhone: calendarData.sharedByPhone,
-            sharedByName: userName,
+            sharedByName: calendarData.sharedByName || 'Unknown User',
             sharedAt: calendarData.sharedAt,
             lastUpdated: calendarData.lastUpdated,
             events: calendarData.events || [],
@@ -87,7 +86,7 @@ export function SharedCalendars() {
 
   useEffect(() => {
     loadSharedCalendars();
-  }, [user, phoneInfo]);
+  }, [user]);
 
   const onRefresh = () => {
     setRefreshing(true);
@@ -96,9 +95,9 @@ export function SharedCalendars() {
 
   const handleAcceptCalendar = async (calendar: SharedCalendar) => {
     try {
-      if (!phoneInfo?.phoneNumber) return;
+      if (!user?.phoneNumber) return;
       
-      const cleanPhoneNumber = phoneInfo.phoneNumber.replace(/\D/g, '');
+      const cleanPhoneNumber = user.phoneNumber.replace(/\D/g, '');
       const sharedCalendarsRef = doc(FIREBASE_FIRESTORE, 'sharedCalendars', cleanPhoneNumber);
       
       await updateDoc(sharedCalendarsRef, {
@@ -117,9 +116,9 @@ export function SharedCalendars() {
 
   const handleRejectCalendar = async (calendar: SharedCalendar) => {
     try {
-      if (!phoneInfo?.phoneNumber) return;
+      if (!user?.phoneNumber) return;
       
-      const cleanPhoneNumber = phoneInfo.phoneNumber.replace(/\D/g, '');
+      const cleanPhoneNumber = user.phoneNumber.replace(/\D/g, '');
       const sharedCalendarsRef = doc(FIREBASE_FIRESTORE, 'sharedCalendars', cleanPhoneNumber);
       
       await updateDoc(sharedCalendarsRef, {
@@ -222,7 +221,7 @@ export function SharedCalendars() {
               color={isDark ? '#94a3b8' : '#64748b'}
             />
             <Text style={[styles.emptyText, isDark && styles.textMuted]}>
-              No calendars shared with you yet
+              {user?.phoneNumber ? 'No calendars shared with you yet' : 'Link a verified phone number to receive shared calendars'}
             </Text>
           </View>
         }

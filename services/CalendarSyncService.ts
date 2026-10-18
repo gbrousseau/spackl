@@ -1,8 +1,10 @@
 import { Platform } from 'react-native';
-import * as Calendar from 'expo-calendar';
+import * as Calendar from 'expo-calendar/legacy';
 import { collection, query, where, getDocs, Timestamp, doc, setDoc, updateDoc } from 'firebase/firestore';
 import { FIREBASE_FIRESTORE } from '@/firebaseConfig';
 import { subDays, addDays } from 'date-fns';
+
+type LocalEvent = Awaited<ReturnType<typeof Calendar.getEventsAsync>>[number];
 
 interface SyncStatus {
   added: number;
@@ -103,16 +105,16 @@ export class CalendarSyncService {
           } else {
             // Update existing local event if modified
             const firestoreModified = firestoreEvent.lastModified.toDate();
-            const localModified = new Date(localEvent.lastModifiedDate);
+            const localModified = localEvent.lastModifiedDate;
 
-            if (firestoreModified > localModified) {
+            if (localModified && firestoreModified > new Date(localModified)) {
               await this.updateLocalEvent(localEvent.id, firestoreEvent);
               status.updated++;
             }
           }
         } catch (error) {
           console.error('Error processing event:', error);
-          status.errors.push(`Failed to process event ${firestoreEvent.id}: ${error.message}`);
+          status.errors.push(`Failed to process event ${firestoreEvent.id}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
 
@@ -128,7 +130,7 @@ export class CalendarSyncService {
           }
         } catch (error) {
           console.error('Error processing local event:', error);
-          status.errors.push(`Failed to process local event ${localEvent.id}: ${error.message}`);
+          status.errors.push(`Failed to process local event ${localEvent.id}: ${error instanceof Error ? error.message : String(error)}`);
         }
       }
 
@@ -137,7 +139,7 @@ export class CalendarSyncService {
 
     } catch (error) {
       console.error('Calendar sync error:', error);
-      status.errors.push(`Sync failed: ${error.message}`);
+      status.errors.push(`Sync failed: ${error instanceof Error ? error.message : String(error)}`);
     }
 
     return status;
@@ -164,10 +166,10 @@ export class CalendarSyncService {
     }
   }
 
-  private async getLocalEvents(startDate: Date, endDate: Date): Promise<Calendar.Event[]> {
+  private async getLocalEvents(startDate: Date, endDate: Date): Promise<LocalEvent[]> {
     try {
       const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
-      const events: Calendar.Event[] = [];
+      const events: LocalEvent[] = [];
 
       for (const calendar of calendars) {
         const calendarEvents = await Calendar.getEventsAsync(
@@ -187,7 +189,7 @@ export class CalendarSyncService {
 
   private async createLocalEvent(calendarId: string, event: FirestoreEvent): Promise<string | null> {
     try {
-      return await Calendar.createEventAsync(calendarId, {
+      const eventId = await Calendar.createEventAsync(calendarId, {
         title: event.title,
         startDate: event.startDate.toDate(),
         endDate: event.endDate.toDate(),
@@ -198,12 +200,20 @@ export class CalendarSyncService {
           relativeOffset: -30,
         }],
         availability: Calendar.Availability.BUSY,
-        attendees: event.attendees?.map(attendee => ({
-          email: attendee.email,
-          name: attendee.name,
-          status: attendee.status as any,
-        })),
       });
+      if (Platform.OS === 'android') {
+        for (const attendee of event.attendees ?? []) {
+          if (!attendee.email) continue;
+          await Calendar.createAttendeeAsync(eventId, {
+            email: attendee.email,
+            name: attendee.name ?? attendee.email,
+            role: Calendar.AttendeeRole.ATTENDEE,
+            status: Calendar.AttendeeStatus.INVITED,
+            type: Calendar.AttendeeType.PERSON,
+          });
+        }
+      }
+      return eventId;
     } catch (error) {
       console.error('Error creating local event:', error);
       throw error;
@@ -220,11 +230,6 @@ export class CalendarSyncService {
         notes: event.notes,
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         availability: Calendar.Availability.BUSY,
-        attendees: event.attendees?.map(attendee => ({
-          email: attendee.email,
-          name: attendee.name,
-          status: attendee.status as any,
-        })),
       });
     } catch (error) {
       console.error('Error updating local event:', error);
@@ -232,9 +237,10 @@ export class CalendarSyncService {
     }
   }
 
-  private async createFirestoreEvent(event: Calendar.Event): Promise<void> {
+  private async createFirestoreEvent(event: LocalEvent): Promise<void> {
     try {
       const eventRef = doc(collection(FIREBASE_FIRESTORE, this.COLLECTION));
+      const attendees = await Calendar.getAttendeesForEventAsync(event.id);
       await setDoc(eventRef, {
         id: event.id,
         userId: this.userId,
@@ -243,7 +249,7 @@ export class CalendarSyncService {
         endDate: Timestamp.fromDate(new Date(event.endDate)),
         location: event.location,
         notes: event.notes,
-        attendees: event.attendees?.map(attendee => ({
+        attendees: attendees.map(attendee => ({
           email: attendee.email,
           name: attendee.name,
           status: attendee.status,

@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useCallback } from 'react';
-import * as Calendar from 'expo-calendar';
+import * as Calendar from 'expo-calendar/legacy';
 import { Platform } from 'react-native';
 import { format, startOfMonth, endOfMonth } from 'date-fns';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -151,6 +151,10 @@ export function CalendarProvider({ children }: { children: React.ReactNode }) {
       setEvents(transformedEvents as unknown as CalendarEvent[]);
     } catch (err) {
       console.error('Error loading calendar events:', err);
+      const errorMessage = err instanceof Error ? err.message : 'Unknown calendar error';
+      const userError = errorMessage === 'Calendar permission was denied'
+        ? 'Calendar access is off. Enable calendar permissions in Settings, then tap Retry.'
+        : `Failed to load calendar events: ${errorMessage}`;
       
       try {
         const cachedEvents = await AsyncStorage.getItem(
@@ -158,12 +162,13 @@ export function CalendarProvider({ children }: { children: React.ReactNode }) {
         );
         if (cachedEvents) {
           setEvents(JSON.parse(cachedEvents));
-          setError('Using cached events - Unable to fetch latest calendar data');
+          setError(`Using cached events. ${userError}`);
         } else {
-          throw new Error('Failed to load calendar events');
+          setError(userError);
         }
       } catch (cacheErr) {
-        setError('Failed to load calendar events');
+        const cacheError = cacheErr instanceof Error ? cacheErr.message : 'Unknown cache error';
+        setError(`${userError} Cached calendar data could not be loaded: ${cacheError}`);
       }
     } finally {
       setLoading(false);

@@ -34,14 +34,13 @@ describe('InvitationsScreen', () => {
     }));
 
     (getDoc as jest.Mock).mockImplementation(async (ref: { path: string }) => {
-      if (ref.path.includes('users/+1234567890/invitations/all')) {
+      if (ref.path === 'invitations/1234567890') {
         return {
           exists: () => true,
           data: () => ({
             invitations: [
               {
-                id: 'inv-1',
-                eventId: 'evt-1',
+                eventId: 'inv-1',
                 eventTitle: 'Test Event 1',
                 startDate: { seconds: 1715600000 },
                 endDate: { seconds: 1715603600 },
@@ -51,8 +50,7 @@ describe('InvitationsScreen', () => {
                 createdAt: { seconds: 1715590000 },
               },
               {
-                id: 'inv-2',
-                eventId: 'evt-2',
+                eventId: 'inv-2',
                 eventTitle: 'Test Event 2',
                 startDate: { seconds: 1715700000 },
                 endDate: { seconds: 1715703600 },
@@ -85,6 +83,7 @@ describe('InvitationsScreen', () => {
       expect(getByText('Test Event 1')).toBeTruthy();
       expect(getByText('Test Event 2')).toBeTruthy();
     });
+    expect(getDoc).toHaveBeenCalledWith(expect.objectContaining({ path: 'invitations/1234567890' }));
   });
 
   it('navigates to invitation details on card press', async () => {

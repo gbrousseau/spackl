@@ -1,8 +1,10 @@
 // Import the functions you need from the SDKs you need
 import { initializeApp } from "firebase/app";
-import { initializeAuth } from "firebase/auth";
+import { initializeAuth, getAuth } from "firebase/auth";
 import { getStorage } from "firebase/storage";
 import { getFirestore } from "firebase/firestore";
+import { Platform } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 
 /**
  * Firebase Configuration
@@ -36,9 +38,21 @@ if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
 
 // Initialize Firebase
 export const FIREBASE_APP = initializeApp(firebaseConfig);
-// Initialize Auth with AsyncStorage persistence
-export const FIREBASE_AUTH = initializeAuth(FIREBASE_APP, {
-  // persistence is not supported directly, remove or replace with a compatible library
-});
+function initializeFirebaseAuth() {
+  if (Platform.OS === "web") return getAuth(FIREBASE_APP);
+
+  try {
+    return initializeAuth(FIREBASE_APP, {
+      persistence: require("firebase/auth").getReactNativePersistence(AsyncStorage),
+    });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "auth/already-initialized") {
+      return getAuth(FIREBASE_APP);
+    }
+    throw error;
+  }
+}
+
+export const FIREBASE_AUTH = initializeFirebaseAuth();
 export const FIREBASE_STORAGE = getStorage(FIREBASE_APP);
 export const FIREBASE_FIRESTORE = getFirestore(FIREBASE_APP);
