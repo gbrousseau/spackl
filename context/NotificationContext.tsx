@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useMemo } from 'react';
 import { Platform, Alert } from 'react-native';
 import { NotificationService, NotificationPreferences } from '@/services/NotificationService';
 import { useAuth } from '@/context/AuthContext';
@@ -31,31 +31,35 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const [error, setError] = useState<string | null>(null);
   const { user } = useAuth();
 
-  const notificationService = user ? new NotificationService(user.uid) : null;
+  const userId = user?.uid;
+  const notificationService = useMemo(
+    () => userId ? new NotificationService(userId) : null,
+    [userId]
+  );
 
   useEffect(() => {
-    if (notificationService) {
-      initializeNotifications();
-    }
-  }, [notificationService]);
-
-  const initializeNotifications = async () => {
+    let active = true;
+    setPreferences(null);
+    setError(null);
     if (!notificationService || Platform.OS === 'web') {
       setLoading(false);
       return;
     }
-
-    try {
-      const prefs = await notificationService.initialize();
-      setPreferences(prefs);
-      setError(null);
-    } catch (err) {
-      console.error('Error initializing notifications:', err);
-      setError('Failed to initialize notifications');
-    } finally {
-      setLoading(false);
-    }
-  };
+    setLoading(true);
+    const initialize = async () => {
+      try {
+        const prefs = await notificationService.initialize();
+        if (active) setPreferences(prefs);
+      } catch (err) {
+        console.error('Error initializing notifications:', err);
+        if (active) setError('Failed to initialize notifications');
+      } finally {
+        if (active) setLoading(false);
+      }
+    };
+    initialize();
+    return () => { active = false; };
+  }, [notificationService]);
 
   const toggleNotifications = async () => {
     if (!notificationService || Platform.OS === 'web' || loading) {

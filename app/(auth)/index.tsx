@@ -12,7 +12,6 @@ export default function AuthScreen() {
   const handleGoogleSignIn = async () => {
     try {
       await signInWithGoogle();
-      router.replace('/(tabs)');
     } catch (error) {
       console.error('Google sign in failed:', error);
     }

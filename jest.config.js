@@ -1,3 +1,6 @@
+// Use React Native's mocked fetch instead of lazily loading Expo's native fetch at teardown.
+process.env.EXPO_PUBLIC_USE_RN_FETCH = '1';
+
 module.exports = {
   preset: 'jest-expo',
   transformIgnorePatterns: [

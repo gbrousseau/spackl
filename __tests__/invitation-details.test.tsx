@@ -1,112 +1,91 @@
 import React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { useLocalSearchParams } from 'expo-router';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
+import { InvitationService } from '@/services/InvitationService';
+import { EventInvitation } from '@/types/calendar';
 import InvitationDetailsScreen from '@/app/invitation/[id]';
 
-jest.mock('expo-router');
-jest.mock('firebase/firestore', () => ({
-  getFirestore: jest.fn(),
-  doc: jest.fn(),
-  getDoc: jest.fn(),
-  updateDoc: jest.fn(),
-}));
+jest.mock('@/services/InvitationService');
 jest.mock('@/context/AuthContext');
 jest.mock('@/context/ThemeContext');
 
-jest.mock('expo-calendar/legacy', () => ({
-  EntityTypes: { EVENT: 'event' },
-  requestCalendarPermissionsAsync: jest.fn().mockResolvedValue({ status: 'granted' }),
-  getCalendarsAsync: jest.fn().mockResolvedValue([{ id: 'primary', isPrimary: true }]),
-  createEventAsync: jest.fn().mockResolvedValue('event-id'),
-}));
+const invitation: EventInvitation = {
+  id: 'inv-1',
+  eventId: 'event-1',
+  schemaVersion: 2,
+  ownerId: 'host',
+  recipientUid: 'guest',
+  recipientEmail: null,
+  recipientPhone: null,
+  title: 'Test Event',
+  notes: 'Test Description',
+  location: 'Test Location',
+  startDate: new Date('2026-01-01T12:00:00Z'),
+  endDate: new Date('2026-01-01T13:00:00Z'),
+  status: 'pending',
+  eventStatus: 'active',
+  organizer: { name: 'Host', email: 'host@example.com' },
+  createdAt: new Date(),
+  updatedAt: new Date(),
+  responseUpdatedAt: null,
+};
 
 describe('InvitationDetailsScreen', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-
-    (useLocalSearchParams as jest.Mock).mockReturnValue({ id: 'inv-1' });
-    (useRouter as jest.Mock).mockReturnValue({ back: jest.fn() });
-    (useAuth as jest.Mock).mockReturnValue({
-      user: { phoneNumber: '+1234567890', email: 'test@example.com' },
-    });
-    (useTheme as jest.Mock).mockReturnValue({ isDark: false });
-
-    (doc as jest.Mock).mockImplementation((...args: unknown[]) => ({
-      path: args.slice(1).join('/'),
-    }));
-
-    (getDoc as jest.Mock).mockImplementation(async (ref: { path: string }) => {
-      if (ref.path === 'invitations/1234567890') {
-        return {
-          exists: () => true,
-          data: () => ({
-            invitations: [
-              {
-                eventId: 'inv-1',
-                eventTitle: 'Test Event',
-                notes: 'Test Description',
-                location: 'Test Location',
-                startDate: { toDate: () => new Date('2025-01-01T12:00:00Z') },
-                endDate: { toDate: () => new Date('2025-01-01T13:00:00Z') },
-                status: 'pending',
-                createdAt: { toDate: () => new Date('2025-01-01T00:00:00Z') },
-              },
-            ],
-          }),
-        };
-      }
-
-      return { exists: () => false, data: () => ({}) };
-    });
-
-    (updateDoc as jest.Mock).mockResolvedValue(undefined);
+    jest.mocked(useLocalSearchParams).mockReturnValue({ id: 'inv-1' });
+    jest
+      .mocked(useAuth)
+      .mockReturnValue({ user: { uid: 'guest' } } as ReturnType<
+        typeof useAuth
+      >);
+    jest
+      .mocked(useTheme)
+      .mockReturnValue({ isDark: false } as ReturnType<typeof useTheme>);
+    jest.mocked(InvitationService).prototype.get.mockResolvedValue(invitation);
+    jest
+      .mocked(InvitationService)
+      .prototype.respond.mockResolvedValue(undefined);
   });
 
-  it('renders invitation details screen shell', async () => {
-    const { getByText } = await render(<InvitationDetailsScreen />);
-    await waitFor(() => {
-      expect(getByText('Your Response')).toBeTruthy();
-    });
+  it('loads the invitation snapshot without needing access to the private event', async () => {
+    const screen = await render(<InvitationDetailsScreen />);
+    await waitFor(() =>
+      expect(screen.getByText('Test Description')).toBeTruthy(),
+    );
+    expect(screen.getByText('Organized by: Host')).toBeTruthy();
+    expect(InvitationService.prototype.get).toHaveBeenCalledWith('inv-1');
   });
 
-  it('displays invitation details once loaded', async () => {
-    const { getByText } = await render(<InvitationDetailsScreen />);
-
-    await waitFor(() => {
-      expect(getByText('Test Event')).toBeTruthy();
-      expect(getByText('Test Description')).toBeTruthy();
-      expect(getByText('Test Location')).toBeTruthy();
-      expect(getByText('Organized by: Unknown Organizer')).toBeTruthy();
-    });
+  it('responds using the invitation document ID', async () => {
+    const screen = await render(<InvitationDetailsScreen />);
+    await waitFor(() => expect(screen.getByText('Going')).toBeTruthy());
+    await fireEvent.press(screen.getByText('Going'));
+    await waitFor(() =>
+      expect(InvitationService.prototype.respond).toHaveBeenCalledWith(
+        'inv-1',
+        'going',
+      ),
+    );
   });
 
-  it('updates status when user presses Going', async () => {
-    const { getByText } = await render(<InvitationDetailsScreen />);
-
-    await waitFor(() => {
-      expect(getByText('Going')).toBeTruthy();
-    });
-
-    fireEvent.press(getByText('Going'));
-
-    await waitFor(() => {
-      expect(updateDoc).toHaveBeenCalledWith(
-        expect.objectContaining({ path: 'invitations/1234567890' }),
-        expect.objectContaining({ invitations: [expect.objectContaining({ eventId: 'inv-1', status: 'going' })] })
+  it('surfaces calendar projection failures instead of showing success', async () => {
+    jest
+      .mocked(InvitationService)
+      .prototype.respond.mockRejectedValueOnce(
+        new Error('Response saved; calendar access denied'),
       );
-    });
-  });
-
-  it('shows error state when invitation loading fails', async () => {
-    (getDoc as jest.Mock).mockRejectedValueOnce(new Error('load failed'));
-
-    const { getByText } = await render(<InvitationDetailsScreen />);
-
-    await waitFor(() => {
-      expect(getByText('Failed to load invitation details')).toBeTruthy();
-    });
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const screen = await render(<InvitationDetailsScreen />);
+    await waitFor(() => expect(screen.getByText('Going')).toBeTruthy());
+    await fireEvent.press(screen.getByText('Going'));
+    await waitFor(() =>
+      expect(
+        screen.getByText('Response saved; calendar access denied'),
+      ).toBeTruthy(),
+    );
+    log.mockRestore();
   });
 });

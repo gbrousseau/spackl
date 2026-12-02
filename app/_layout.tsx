@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { View, Text, Pressable, StyleSheet as RNStyleSheet } from 'react-native';
+import { View, Text, Pressable, ActivityIndicator, StyleSheet as RNStyleSheet } from 'react-native';
 import { useFrameworkReady } from '@/hooks/useFrameworkReady';
 import { useFonts, Inter_400Regular, Inter_500Medium, Inter_600SemiBold, Inter_700Bold } from '@expo-google-fonts/inter';
 import { ThemeProvider } from '@/context/ThemeContext';
@@ -12,6 +12,7 @@ import { ContactsProvider } from '@/context/ContactsContext';
 import { AuthProvider } from '@/context/AuthContext';
 import { useAuth } from '@/context/AuthContext';
 import { usePathname } from 'expo-router';
+import { getRedirectTarget } from '@/lib/routeRedirect';
 
 type RootErrorBoundaryState = {
   hasError: boolean;
@@ -95,18 +96,13 @@ function RootLayoutNav() {
   const segments = useSegments();
   const router = useRouter();
   const pathname = usePathname();
-  const { user } = useAuth();
+  const { user, initializing, error, clearError } = useAuth();
   const firstSegment = segments[0];
-  const inAuthGroup = firstSegment === '(auth)' || firstSegment === 'auth';
-  const inTabsGroup = firstSegment === '(tabs)';
 
   useEffect(() => {
-    if (!user && !inAuthGroup && !pathname.startsWith('/auth')) {
-      router.replace('/(auth)');
-    } else if (user && !inTabsGroup && !pathname.startsWith('/tabs')) {
-      router.replace('/(tabs)');
-    }
-  }, [user, inAuthGroup, inTabsGroup, pathname, router]);
+    const target = getRedirectTarget(user, firstSegment, pathname, initializing);
+    if (target) router.replace(target);
+  }, [user, initializing, firstSegment, pathname, router]);
 
   return (
     <>
@@ -129,6 +125,20 @@ function RootLayoutNav() {
           }} 
         />
       </Stack>
+      {user && error && (
+        <View accessibilityRole="alert" style={{ backgroundColor: '#fef2f2', padding: 16 }}>
+          <Text style={{ color: '#991b1b' }}>{error}</Text>
+          <Pressable onPress={clearError} accessibilityRole="button">
+            <Text style={{ color: '#991b1b', marginTop: 8 }}>Dismiss</Text>
+          </Pressable>
+        </View>
+      )}
+      {initializing && (
+        <View style={[RNStyleSheet.absoluteFill, errorStyles.container]}>
+          <ActivityIndicator size="large" color="#0891b2" />
+          <Text style={errorStyles.body}>Restoring your session...</Text>
+        </View>
+      )}
       <StatusBar style="auto" />
     </>
   );

@@ -39,7 +39,10 @@ export default function CalendarScreen() {
       }),
     ]).start(() => {
       const selectedDateParam = selectedDate.toISOString();
-      router.push(`/calendar/event?forceNew=true&selectedDate=${selectedDateParam}`);
+      router.push({
+        pathname: '/calendar/event',
+        params: { id: '', calendarId: '', selectedDate: selectedDateParam },
+      });
     });
   };
 
@@ -188,7 +191,10 @@ export default function CalendarScreen() {
               <Pressable
                 key={event.id}
                 style={[styles.eventCard, isDark && styles.eventCardDark]}
-                onPress={() => router.push(`/calendar/event?id=${event.id}&calendarId=${event.calendarId}`)}>
+                onPress={() => router.push({
+                  pathname: '/calendar/event',
+                  params: { id: event.id, calendarId: event.calendarId },
+                })}>
                 <View style={styles.eventTime}>
                   <Text style={[styles.timeText, isDark && { color: '#38bdf8' }]}>
                     {format(new Date(event.startDate), 'HH:mm')}

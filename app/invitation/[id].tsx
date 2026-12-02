@@ -1,30 +1,11 @@
-import { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, Pressable, ActivityIndicator, Alert } from 'react-native';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { View, Text, StyleSheet, Pressable, ActivityIndicator } from 'react-native';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { Calendar as CalendarIcon, MapPin, Users, CheckCircle, Clock, XCircle } from 'lucide-react-native';
 import { useTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
-import { FIREBASE_FIRESTORE } from '@/firebaseConfig';
-import * as Calendar from 'expo-calendar/legacy';
-
-type InvitationStatus = 'pending' | 'going' | 'interested' | 'not_interested';
-
-interface EventInvitation {
-  id: string;
-  eventId: string;
-  title: string;
-  description: string;
-  startDate: Date;
-  endDate: Date;
-  location: string;
-  status: InvitationStatus;
-  organizer: {
-    name: string;
-    email: string;
-  };
-  createdAt: Date;
-}
+import { InvitationService } from '@/services/InvitationService';
+import { EventInvitation, InvitationStatus } from '@/types/calendar';
 
 export default function InvitationDetailsScreen() {
   const { id } = useLocalSearchParams();
@@ -35,121 +16,43 @@ export default function InvitationDetailsScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [updatingStatus, setUpdatingStatus] = useState(false);
-  const [invitationsDocumentId, setInvitationsDocumentId] = useState<string | null>(null);
-
-  useEffect(() => {
-    loadInvitation();
-  }, [id]);
-
-  const loadInvitation = async () => {
+  const service = useMemo(() => user ? new InvitationService(user) : null, [user]);
+  const requestId = useRef(0);
+  const loadInvitation = useCallback(async () => {
+    const request = ++requestId.current;
     try {
       setLoading(true);
       setError(null);
-
-      let invitationDoc = null;
-      setInvitationsDocumentId(null);
-
-      if (user?.phoneNumber) {
-        const phoneId = user.phoneNumber.replace(/\D/g, '');
-        const phoneRef = doc(FIREBASE_FIRESTORE, 'invitations', phoneId);
-        invitationDoc = await getDoc(phoneRef);
-        if (invitationDoc.exists()) setInvitationsDocumentId(phoneId);
+      setInvitation(null);
+      if (!service || typeof id !== 'string' || !id) throw new Error('Invitation not found');
+      const loaded = await service.get(id);
+      if (request === requestId.current) {
+        setInvitation(loaded);
+        if (!loaded) setError('Invitation not found');
       }
-
-      if (!invitationDoc?.exists() && user?.email) {
-        const emailRef = doc(FIREBASE_FIRESTORE, 'invitations', user.email);
-        invitationDoc = await getDoc(emailRef);
-        if (invitationDoc.exists()) setInvitationsDocumentId(user.email);
-      }
-
-      if (!invitationDoc?.exists()) {
-        setError('Invitation not found');
-        return;
-      }
-
-      const invitationData = invitationDoc.data();
-      const invitations = invitationData.invitations || [];
-      const targetInvitation = invitations.find((inv: any) => (inv.id ?? inv.eventId) === id);
-      
-      if (!targetInvitation) {
-        setError('Invitation not found');
-        return;
-      }
-      
-      const eventData = targetInvitation.eventTitle ? targetInvitation :
-        (await getDoc(doc(FIREBASE_FIRESTORE, 'events', targetInvitation.eventId))).data();
-      if (!eventData) {
-        setError('Event not found');
-        return;
-      }
-      
-      const formattedInvitation: EventInvitation = {
-        id: targetInvitation.id ?? targetInvitation.eventId,
-        eventId: targetInvitation.eventId,
-        title: eventData.eventTitle || eventData.title || 'Untitled Event',
-        description: eventData.notes || eventData.description || '',
-        startDate: eventData.startDate?.toDate?.() || new Date(),
-        endDate: eventData.endDate?.toDate?.() || new Date(),
-        location: eventData.location || '',
-        status: targetInvitation.status || 'pending',
-        organizer: {
-          name: eventData.organizer?.name || eventData.attendeeName || 'Unknown Organizer',
-          email: eventData.organizer?.email || eventData.attendeeEmail || '',
-        },
-        createdAt: targetInvitation.createdAt?.toDate?.() || new Date(),
-      };
-
-      setInvitation(formattedInvitation);
     } catch (err) {
       console.error('Error loading invitation:', err);
-      setError('Failed to load invitation details');
+      if (request === requestId.current) setError('Failed to load invitation details');
     } finally {
-      setLoading(false);
+      if (request === requestId.current) setLoading(false);
     }
-  };
+  }, [id, service]);
+
+  useEffect(() => {
+    loadInvitation();
+    return () => { requestId.current++; };
+  }, [loadInvitation]);
 
   const updateStatus = async (newStatus: InvitationStatus) => {
     try {
       setUpdatingStatus(true);
       setError(null);
-      if (!invitationsDocumentId || !invitation) throw new Error('Invitation not found');
-      const invitationRef = doc(FIREBASE_FIRESTORE, 'invitations', invitationsDocumentId);
-      const invitationDoc = await getDoc(invitationRef);
-      if (!invitationDoc.exists()) throw new Error('Invitation not found');
-      const updatedInvitations = (invitationDoc.data().invitations || []).map((entry: { id?: string; eventId: string; status: InvitationStatus }) =>
-        (entry.id ?? entry.eventId) === invitation.id ? { ...entry, status: newStatus } : entry
-      );
-      await updateDoc(invitationRef, { invitations: updatedInvitations });
-
-      if (invitation) {
-        setInvitation({ ...invitation, status: newStatus });
-
-        // Add to calendar if going or interested
-        if (newStatus === 'going' || newStatus === 'interested') {
-          try {
-            const { status } = await Calendar.requestCalendarPermissionsAsync();
-            if (status === 'granted') {
-              const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
-              const defaultCalendar = calendars.find(cal => cal.isPrimary);
-
-              if (defaultCalendar) {
-                await Calendar.createEventAsync(defaultCalendar.id, {
-                  title: invitation.title,
-                  startDate: invitation.startDate,
-                  endDate: invitation.endDate,
-                  location: invitation.location,
-                  notes: `Organized by: ${invitation.organizer.name}\n${invitation.description}`,
-                });
-              }
-            }
-          } catch (calendarErr) {
-            console.error('Error adding to calendar:', calendarErr);
-          }
-        }
-      }
+      if (!service || !invitation) throw new Error('Invitation not found');
+      await service.respond(invitation.id, newStatus);
+      setInvitation({ ...invitation, status: newStatus });
     } catch (err) {
       console.error('Error updating status:', err);
-      setError('Failed to update status');
+      setError(err instanceof Error ? err.message : 'Failed to update status');
     } finally {
       setUpdatingStatus(false);
     }
@@ -205,9 +108,9 @@ export default function InvitationDetailsScreen() {
       <View style={styles.content}>
         <Text style={[styles.title, isDark && styles.textLight]}>{invitation.title}</Text>
         
-        {invitation.description && (
+        {invitation.notes && (
           <Text style={[styles.description, isDark && styles.textMuted]}>
-            {invitation.description}
+            {invitation.notes}
           </Text>
         )}
 
@@ -238,6 +141,9 @@ export default function InvitationDetailsScreen() {
 
         <View style={styles.statusContainer}>
           <Text style={[styles.statusTitle, isDark && styles.textLight]}>Your Response</Text>
+          {invitation.eventStatus === 'cancelled' && (
+            <Text style={styles.errorText}>This event has been cancelled.</Text>
+          )}
           <View style={styles.statusButtons}>
             <Pressable
               style={[
@@ -246,7 +152,7 @@ export default function InvitationDetailsScreen() {
                 isDark && styles.statusButtonDark,
               ]}
               onPress={() => updateStatus('going')}
-              disabled={updatingStatus}
+              disabled={updatingStatus || invitation.eventStatus === 'cancelled'}
             >
               <CheckCircle size={20} color={invitation.status === 'going' ? '#ffffff' : '#10b981'} />
               <Text
@@ -267,7 +173,7 @@ export default function InvitationDetailsScreen() {
                 isDark && styles.statusButtonDark,
               ]}
               onPress={() => updateStatus('interested')}
-              disabled={updatingStatus}
+              disabled={updatingStatus || invitation.eventStatus === 'cancelled'}
             >
               <Clock size={20} color={invitation.status === 'interested' ? '#ffffff' : '#f59e0b'} />
               <Text
@@ -288,7 +194,7 @@ export default function InvitationDetailsScreen() {
                 isDark && styles.statusButtonDark,
               ]}
               onPress={() => updateStatus('not_interested')}
-              disabled={updatingStatus}
+              disabled={updatingStatus || invitation.eventStatus === 'cancelled'}
             >
               <XCircle size={20} color={invitation.status === 'not_interested' ? '#ffffff' : '#ef4444'} />
               <Text

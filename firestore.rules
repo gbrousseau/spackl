@@ -2,63 +2,163 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Per-user document and all subcollections (groups, shared_contacts, etc.)
-    match /users/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+    function owns(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
 
-      match /{document=**} {
-        allow read, write: if request.auth != null && request.auth.uid == userId;
+    function verifiedEmail() {
+      return request.auth != null
+        && request.auth.token.get('email_verified', false)
+        && request.auth.token.get('email', '') != '';
+    }
+
+    match /emailDirectory/{emailKey} {
+      // Exact lookups only. Opting in publishes no profile or calendar details.
+      allow get: if verifiedEmail();
+      allow list: if false;
+      allow create, update: if verifiedEmail()
+        && request.resource.data.keys().hasOnly(['uid', 'email'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email == request.auth.token.email.lower()
+        && emailKey == request.auth.token.email.lower().replace('%', '%25').replace('/', '%2F')
+        && (!exists(/databases/$(database)/documents/emailDirectory/$(emailKey))
+          || resource.data.uid == request.auth.uid);
+      allow delete: if verifiedEmail()
+        && emailKey == request.auth.token.email.lower().replace('%', '%25').replace('/', '%2F')
+        && (!exists(/databases/$(database)/documents/emailDirectory/$(emailKey))
+          || resource.data.uid == request.auth.uid);
+    }
+
+    function validEvent(data, userId) {
+      return data.keys().hasOnly([
+          'schemaVersion', 'revision', 'ownerId', 'title', 'startDate', 'endDate',
+          'location', 'notes', 'attendees', 'organizer', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.schemaVersion == 2 && data.ownerId == userId
+        && data.revision is int && data.revision > 0
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 100
+        && data.startDate is timestamp && data.endDate is timestamp && data.endDate > data.startDate
+        && data.location is string && data.notes is string && data.notes.size() <= 1000
+        && data.attendees is list && data.attendees.size() <= 100
+        && data.organizer.keys().hasOnly(['name', 'email'])
+        && data.organizer.name is string && data.organizer.email is string
+        && data.status in ['active', 'cancelled']
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    function validGroup(data, userId) {
+      return data.keys().hasOnly(['schemaVersion', 'ownerId', 'name', 'description', 'members', 'createdAt', 'updatedAt'])
+        && data.schemaVersion == 2 && data.ownerId == userId
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.description is string && data.members is list
+        && data.createdAt is timestamp && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow read, write: if owns(userId);
+
+      match /events/{eventId} {
+        allow read: if owns(userId);
+        allow create: if owns(userId) && validEvent(request.resource.data, userId)
+          && request.resource.data.revision == 1 && request.resource.data.status == 'active';
+        allow update: if owns(userId) && validEvent(request.resource.data, userId)
+          && request.resource.data.createdAt == resource.data.createdAt
+          && request.resource.data.revision == resource.data.revision + 1
+          && (resource.data.status == 'active' || request.resource.data.status == 'cancelled');
+      }
+
+      match /groups/{groupId} {
+        allow read, delete: if owns(userId);
+        allow create: if owns(userId) && validGroup(request.resource.data, userId);
+        allow update: if owns(userId) && validGroup(request.resource.data, userId)
+          && request.resource.data.createdAt == resource.data.createdAt;
+      }
+
+      match /devices/{deviceId}/eventMappings/{eventId} {
+        allow read, delete: if owns(userId);
+        allow create, update: if owns(userId)
+          && request.resource.data.keys().hasOnly(['eventId', 'eventOwnerId', 'localEventId', 'localCalendarId', 'updatedAt'])
+          && request.resource.data.eventId == eventId
+          && request.resource.data.eventOwnerId is string
+          && request.resource.data.localEventId is string
+          && request.resource.data.localCalendarId is string
+          && request.resource.data.updatedAt is timestamp;
       }
     }
 
-    // Keyed by userId as the document id
     match /userNotifications/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read, write: if owns(userId);
     }
 
     match /userSettings/{userId} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
+      allow read, write: if owns(userId);
     }
 
-    match /events/{eventId} {
-      allow read: if request.auth != null
-        && (eventId == request.auth.uid
-          || resource.data.createdBy == request.auth.uid
-          || request.auth.uid in resource.data.contactIds);
-      allow create: if request.auth != null
-        && (eventId == request.auth.uid || request.resource.data.createdBy == request.auth.uid);
-      allow update, delete: if request.auth != null
-        && (eventId == request.auth.uid || resource.data.createdBy == request.auth.uid);
+    function receives(data) {
+      return request.auth != null && (
+        data.recipientUid == request.auth.uid
+        || (data.recipientPhone != null && 'phone_number' in request.auth.token
+          && data.recipientPhone == request.auth.token.phone_number)
+        || (data.recipientEmail != null && request.auth.token.get('email_verified', false)
+          && data.recipientEmail == request.auth.token.email.lower())
+      );
+    }
+
+    function validInvitation(data) {
+      return data.keys().hasOnly([
+          'schemaVersion', 'ownerId', 'eventId', 'recipientUid', 'recipientEmail', 'recipientPhone',
+          'title', 'startDate', 'endDate', 'location', 'notes', 'organizer', 'eventStatus',
+          'status', 'createdAt', 'updatedAt', 'responseUpdatedAt'
+        ])
+        && data.schemaVersion == 2 && data.ownerId is string && data.eventId is string
+        && ((data.recipientUid is string && data.recipientUid.size() > 0
+            && data.recipientEmail == null && data.recipientPhone == null)
+          || (data.recipientEmail is string && data.recipientEmail.size() > 0
+            && data.recipientUid == null && data.recipientPhone == null)
+          || (data.recipientPhone is string && data.recipientPhone.matches('^[+][1-9][0-9]{6,14}$')
+            && data.recipientUid == null && data.recipientEmail == null))
+        && data.title is string && data.startDate is timestamp && data.endDate is timestamp
+        && data.endDate > data.startDate && data.location is string && data.notes is string
+        && data.organizer.keys().hasOnly(['name', 'email'])
+        && data.organizer.name is string && data.organizer.email is string
+        && data.eventStatus in ['active', 'cancelled']
+        && data.status in ['pending', 'going', 'interested', 'not_interested']
+        && data.createdAt is timestamp && data.updatedAt is timestamp
+        && (data.responseUpdatedAt == null || data.responseUpdatedAt is timestamp);
+    }
+
+    function matchesOwnedEvent(data) {
+      let event = getAfter(/databases/$(database)/documents/users/$(data.ownerId)/events/$(data.eventId)).data;
+      return owns(data.ownerId)
+        && data.title == event.title && data.startDate == event.startDate && data.endDate == event.endDate
+        && data.location == event.location && data.notes == event.notes && data.organizer == event.organizer
+        && (data.eventStatus == 'cancelled' || event.status == 'active');
     }
 
     match /invitations/{invitationId} {
-      allow read, write: if request.auth != null;
-    }
-
-    match /sharedCalendars/{recipientPhone} {
+      // Transactions can read a not-yet-created invitation without granting access to existing ones.
       allow get: if request.auth != null && (
-        !exists(/databases/$(database)/documents/sharedCalendars/$(recipientPhone))
-        || request.auth.uid in resource.data
-        || ('phone_number' in request.auth.token
-          && request.auth.token.phone_number == '+' + recipientPhone)
+        !exists(/databases/$(database)/documents/invitations/$(invitationId))
+        || owns(resource.data.ownerId) || receives(resource.data)
       );
-      allow create: if request.auth != null
-        && request.resource.data.keys().hasOnly([request.auth.uid])
-        && request.resource.data.keys().size() == 1
-        && request.resource.data[request.auth.uid].sharedBy == request.auth.uid;
-      allow update: if request.auth != null
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([request.auth.uid])
-        && (
-          (request.auth.uid in request.resource.data
-            && request.resource.data[request.auth.uid].sharedBy == request.auth.uid)
-          || (request.auth.uid in resource.data
-            && !(request.auth.uid in request.resource.data))
-        );
+      allow list: if owns(resource.data.ownerId) || receives(resource.data);
+      allow create: if validInvitation(request.resource.data) && matchesOwnedEvent(request.resource.data)
+        && request.resource.data.status == 'pending' && request.resource.data.responseUpdatedAt == null;
+      allow update: if validInvitation(request.resource.data) && (
+        (owns(resource.data.ownerId)
+          && ((request.resource.data.eventStatus == 'cancelled'
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['eventStatus', 'updatedAt']))
+            || matchesOwnedEvent(request.resource.data))
+          && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'ownerId', 'eventId', 'recipientUid', 'recipientEmail', 'recipientPhone',
+            'createdAt', 'status', 'responseUpdatedAt'
+          ]))
+        || (receives(resource.data) && resource.data.eventStatus == 'active'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'responseUpdatedAt'])
+          && request.resource.data.responseUpdatedAt is timestamp)
+      );
     }
 
-    // Legacy top-level groups lookup used by GroupService.getContactsFromGroups
-    match /groups/{groupId} {
-      allow read: if request.auth != null;
-    }
+    // Legacy top-level events, groups, sharedCalendars and shared_contacts have no access grant.
   }
 }

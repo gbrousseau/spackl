@@ -115,6 +115,7 @@ export function LocationAutocomplete({
 
   const handleInputChange = (text: string) => {
     setInputValue(text);
+    onLocationSelect(text);
     setShowSuggestions(true);
     fetchSuggestions(text);
   };

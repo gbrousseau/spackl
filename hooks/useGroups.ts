@@ -1,5 +1,5 @@
 import { useState, useCallback } from 'react';
-import { GroupService, Group, GroupEvent } from '@/services/GroupService';
+import { GroupService, Group } from '@/services/GroupService';
 import { Contact } from '@/context/ContactsContext';
 import { useAuth } from '@/context/AuthContext';
 
@@ -103,35 +103,11 @@ export function useGroups() {
     }
   }, [groupService]);
 
-  const createEvent = useCallback(async (
-    event: Omit<GroupEvent, 'id' | 'createdAt' | 'updatedAt' | 'createdBy'>
-  ): Promise<GroupEvent | null> => {
-    if (!groupService) {
-      setError('User not authenticated');
-      return null;
-    }
-
-    setLoading(true);
-    setError(null);
-
-    try {
-      const newEvent = await groupService.createEvent(event);
-      return newEvent;
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to create event';
-      setError(errorMessage);
-      return null;
-    } finally {
-      setLoading(false);
-    }
-  }, [groupService]);
-
   return {
     createGroup,
     addContactsToGroup,
     removeContactsFromGroup,
     deleteGroup,
-    createEvent,
     loading,
     error,
   };

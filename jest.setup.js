@@ -37,23 +37,42 @@ jest.mock('firebase/auth', () => ({
   createUserWithEmailAndPassword: jest.fn(),
   signOut: jest.fn(),
   sendPasswordResetEmail: jest.fn(),
+  sendEmailVerification: jest.fn(),
+  reload: jest.fn(),
 }));
 
 jest.mock('firebase/storage', () => ({
   getStorage: jest.fn(),
 }));
 
-jest.mock('firebase/firestore', () => ({
+jest.mock('firebase/firestore', () => {
+  class Timestamp {
+    constructor(milliseconds) { this.milliseconds = milliseconds; }
+    static fromDate(date) { return new Timestamp(date.valueOf()); }
+    toDate() { return new Date(this.milliseconds); }
+    toMillis() { return this.milliseconds; }
+  }
+  let nextId = 0;
+  const reference = (parent, segments) => {
+    const path = [parent?.path, ...segments].filter(Boolean).join('/');
+    return { path, id: path.split('/').pop() };
+  };
+  return {
   getFirestore: jest.fn(),
-  doc: jest.fn(),
+  doc: jest.fn((parent, ...segments) => reference(parent, segments.length ? segments : [`cloud-${++nextId}`])),
   getDoc: jest.fn(),
+  getDocFromServer: jest.fn(),
   setDoc: jest.fn(),
   updateDoc: jest.fn(),
-  collection: jest.fn(),
+  collection: jest.fn((parent, ...segments) => reference(parent, segments)),
   query: jest.fn(),
   where: jest.fn(),
   getDocs: jest.fn(),
-}));
+  deleteDoc: jest.fn(),
+  runTransaction: jest.fn(),
+  Timestamp,
+  };
+});
 
 jest.mock('expo-calendar/legacy', () => ({
   requestCalendarPermissionsAsync: jest.fn(),
@@ -62,6 +81,13 @@ jest.mock('expo-calendar/legacy', () => ({
 }));
 
 jest.mock('expo-contacts', () => ({
+  requestPermissionsAsync: jest.fn(),
+  getContactsAsync: jest.fn(() => {
+    throw new Error('Legacy contact methods must be imported from expo-contacts/legacy.');
+  }),
+}));
+
+jest.mock('expo-contacts/legacy', () => ({
   requestPermissionsAsync: jest.fn(),
   getContactsAsync: jest.fn(),
 }));

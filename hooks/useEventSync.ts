@@ -1,84 +1,53 @@
-import { useState, useCallback } from 'react';
-import { EventService, EventDetails, SavedEvent } from '@/services/EventService';
+import { useState, useMemo } from 'react';
+import { Platform } from 'react-native';
+import { EventService, EventDetails } from '@/services/EventService';
 import { useAuth } from '@/context/AuthContext';
 
 export function useEventSync() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { user } = useAuth();
+  const uid = user?.uid;
+  const name = user?.displayName || user?.email || 'Organizer';
+  const email = user?.email || '';
+  const service = useMemo(
+    () => (uid ? new EventService(uid, { name, email }) : null),
+    [uid, name, email],
+  );
 
-  const eventService = user ? new EventService(user.uid) : null;
-
-  const saveEvent = useCallback(async (eventDetails: EventDetails): Promise<SavedEvent | null> => {
-    if (!eventService) {
-      setError('User not authenticated');
-      return null;
-    }
-
+  async function perform<T>(
+    operation: (service: EventService) => Promise<T>,
+  ): Promise<T> {
     setLoading(true);
     setError(null);
-
     try {
-      const savedEvent = await eventService.saveEvent(eventDetails);
-      return savedEvent;
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to save event';
-      setError(errorMessage);
-      return null;
+      if (!service) throw new Error('User not authenticated');
+      return await operation(service);
+    } catch (error) {
+      setError(
+        error instanceof Error ? error.message : 'Calendar operation failed',
+      );
+      throw error;
     } finally {
       setLoading(false);
     }
-  }, [eventService]);
-
-  const updateEvent = useCallback(async (
-    eventId: string,
-    eventDetails: Partial<EventDetails>
-  ): Promise<SavedEvent | null> => {
-    if (!eventService) {
-      setError('User not authenticated');
-      return null;
-    }
-
-    setLoading(true);
-    setError(null);
-
-    try {
-      const updatedEvent = await eventService.updateEvent(eventId, eventDetails);
-      return updatedEvent;
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to update event';
-      setError(errorMessage);
-      return null;
-    } finally {
-      setLoading(false);
-    }
-  }, [eventService]);
-
-  const deleteEvent = useCallback(async (eventId: string): Promise<boolean> => {
-    if (!eventService) {
-      setError('User not authenticated');
-      return false;
-    }
-
-    setLoading(true);
-    setError(null);
-
-    try {
-      await eventService.deleteEvent(eventId);
-      return true;
-    } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to delete event';
-      setError(errorMessage);
-      return false;
-    } finally {
-      setLoading(false);
-    }
-  }, [eventService]);
+  }
 
   return {
-    saveEvent,
-    updateEvent,
-    deleteEvent,
+    saveEvent: (details: EventDetails) =>
+      perform((service) => service.saveEvent(details)),
+    updateEvent: (id: string, details: Partial<EventDetails>) =>
+      perform((service) =>
+        Platform.OS === 'web'
+          ? service.updateEvent(id, details)
+          : service.updateEventByLocalId(id, details),
+      ),
+    deleteEvent: (id: string) =>
+      perform((service) =>
+        Platform.OS === 'web'
+          ? service.deleteEvent(id)
+          : service.deleteEventByLocalId(id),
+      ),
     loading,
     error,
   };

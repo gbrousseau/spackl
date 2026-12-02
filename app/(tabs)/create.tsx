@@ -5,10 +5,9 @@ export default function CreateEventScreen() {
   const router = useRouter();
 
   useEffect(() => {
-    // Redirect to the event creation screen with forceNew=true
     router.push({
       pathname: '/calendar/event',
-      params: { forceNew: 'true' }
+      params: { id: '', calendarId: '', selectedDate: '' }
     });
   }, []);
 

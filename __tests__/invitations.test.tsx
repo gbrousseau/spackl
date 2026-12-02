@@ -1,112 +1,93 @@
 import React from 'react';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { useRouter } from 'expo-router';
-import { doc, getDoc } from 'firebase/firestore';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
+import { InvitationService } from '@/services/InvitationService';
+import { EventInvitation } from '@/types/calendar';
 import InvitationsScreen from '@/app/(tabs)/invitations';
 
-jest.mock('expo-router');
-jest.mock('firebase/firestore', () => ({
-  getFirestore: jest.fn(),
-  doc: jest.fn(),
-  getDoc: jest.fn(),
-  setDoc: jest.fn(),
-  updateDoc: jest.fn(),
+jest.mock('expo-router', () => ({
+  useRouter: jest.fn(),
+  useFocusEffect: (callback: () => void) => {
+    const { useEffect } = jest.requireActual('react');
+    useEffect(callback, [callback]);
+  },
 }));
+jest.mock('@/services/InvitationService');
 jest.mock('@/context/AuthContext');
 jest.mock('@/context/ThemeContext');
 
-describe('InvitationsScreen', () => {
-  const mockPush = jest.fn();
+const invitation: EventInvitation = {
+  id: 'inv-1',
+  eventId: 'event-1',
+  schemaVersion: 2,
+  ownerId: 'host',
+  recipientUid: 'guest',
+  recipientEmail: null,
+  recipientPhone: null,
+  title: 'Test Event',
+  startDate: new Date('2026-01-01T12:00:00Z'),
+  endDate: new Date('2026-01-01T13:00:00Z'),
+  location: 'Test Location',
+  notes: '',
+  organizer: { name: 'Host', email: 'host@example.com' },
+  eventStatus: 'active',
+  status: 'pending',
+  createdAt: new Date(),
+  updatedAt: new Date(),
+  responseUpdatedAt: null,
+};
 
+describe('InvitationsScreen', () => {
+  const push = jest.fn();
   beforeEach(() => {
     jest.clearAllMocks();
-
-    (useRouter as jest.Mock).mockReturnValue({ push: mockPush });
-    (useAuth as jest.Mock).mockReturnValue({
-      user: { phoneNumber: '+1234567890', email: 'test@example.com' },
-    });
-    (useTheme as jest.Mock).mockReturnValue({ isDark: false });
-
-    (doc as jest.Mock).mockImplementation((...args: unknown[]) => ({
-      path: args.slice(1).join('/'),
-    }));
-
-    (getDoc as jest.Mock).mockImplementation(async (ref: { path: string }) => {
-      if (ref.path === 'invitations/1234567890') {
-        return {
-          exists: () => true,
-          data: () => ({
-            invitations: [
-              {
-                eventId: 'inv-1',
-                eventTitle: 'Test Event 1',
-                startDate: { seconds: 1715600000 },
-                endDate: { seconds: 1715603600 },
-                location: 'Test Location 1',
-                organize: { name: 'Host 1', email: 'host1@example.com' },
-                status: 'pending',
-                createdAt: { seconds: 1715590000 },
-              },
-              {
-                eventId: 'inv-2',
-                eventTitle: 'Test Event 2',
-                startDate: { seconds: 1715700000 },
-                endDate: { seconds: 1715703600 },
-                location: 'Test Location 2',
-                organize: { name: 'Host 2', email: 'host2@example.com' },
-                status: 'going',
-                createdAt: { seconds: 1715690000 },
-              },
-            ],
-          }),
-        };
-      }
-
-      return {
-        exists: () => false,
-        data: () => ({}),
-      };
-    });
+    (useRouter as jest.Mock).mockReturnValue({ push });
+    jest
+      .mocked(useAuth)
+      .mockReturnValue({ user: { uid: 'guest' } } as ReturnType<
+        typeof useAuth
+      >);
+    jest
+      .mocked(useTheme)
+      .mockReturnValue({ isDark: false } as ReturnType<typeof useTheme>);
+    jest
+      .mocked(InvitationService)
+      .prototype.list.mockResolvedValue([invitation]);
   });
 
-  it('renders invitations screen shell', async () => {
-    const { getByText } = await render(<InvitationsScreen />);
-    expect(getByText('Invitations')).toBeTruthy();
-  });
-
-  it('displays invitations once loaded', async () => {
-    const { getByText } = await render(<InvitationsScreen />);
-
-    await waitFor(() => {
-      expect(getByText('Test Event 1')).toBeTruthy();
-      expect(getByText('Test Event 2')).toBeTruthy();
-    });
-    expect(getDoc).toHaveBeenCalledWith(expect.objectContaining({ path: 'invitations/1234567890' }));
-  });
-
-  it('navigates to invitation details on card press', async () => {
-    const { getAllByTestId } = await render(<InvitationsScreen />);
-
-    await waitFor(() => {
-      expect(getAllByTestId('invitation-card').length).toBeGreaterThan(0);
-    });
-
-    fireEvent.press(getAllByTestId('invitation-card')[0]);
-    expect(mockPush).toHaveBeenCalledWith({
+  it('loads individual invitations and opens their stable document IDs', async () => {
+    const screen = await render(<InvitationsScreen />);
+    await waitFor(() => expect(screen.getByText('Test Event')).toBeTruthy());
+    fireEvent.press(screen.getByTestId('invitation-card'));
+    expect(push).toHaveBeenCalledWith({
       pathname: '/invitation/[id]',
       params: { id: 'inv-1' },
     });
   });
 
-  it('shows error state when loading invitations fails', async () => {
-    (getDoc as jest.Mock).mockRejectedValueOnce(new Error('load failed'));
+  it('makes organizer cancellations visible', async () => {
+    jest
+      .mocked(InvitationService)
+      .prototype.list.mockResolvedValue([
+        { ...invitation, eventStatus: 'cancelled' },
+      ]);
+    const screen = await render(<InvitationsScreen />);
+    await waitFor(() => expect(screen.getByText('Cancelled')).toBeTruthy());
+  });
 
-    const { getByText } = await render(<InvitationsScreen />);
-
-    await waitFor(() => {
-      expect(getByText('Failed to load invitations')).toBeTruthy();
-    });
+  it('surfaces load failures and supports retry', async () => {
+    jest
+      .mocked(InvitationService)
+      .prototype.list.mockRejectedValueOnce(new Error('offline'));
+    const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const screen = await render(<InvitationsScreen />);
+    await waitFor(() =>
+      expect(screen.getByText('Failed to load invitations')).toBeTruthy(),
+    );
+    fireEvent.press(screen.getByText('Retry'));
+    await waitFor(() => expect(screen.getByText('Test Event')).toBeTruthy());
+    log.mockRestore();
   });
 });

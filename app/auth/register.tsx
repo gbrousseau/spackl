@@ -105,8 +105,6 @@ export default function RegisterScreen() {
       await updateProfile(userCredential.user, {
         displayName: `${formData.firstName} ${formData.lastName}`,
       });
-
-      router.replace('/(tabs)');
     } catch (error: any) {
       let errorMessage = 'Registration failed. Please try again.';
       

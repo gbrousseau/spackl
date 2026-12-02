@@ -1,8 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { View, Text, StyleSheet, TextInput, ScrollView, Pressable, Platform, Image, Alert, ActivityIndicator } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Calendar from 'expo-calendar/legacy';
-import * as Contacts from 'expo-contacts';
+import * as Contacts from 'expo-contacts/legacy';
 import { addDays } from 'date-fns';
 import { Users, Save, Trash2, Search, X, UserPlus, User } from 'lucide-react-native';
 import { useTheme } from '@/context/ThemeContext';
@@ -10,11 +10,13 @@ import { useCalendar } from '@/context/CalendarContext';
 import { LocationAutocomplete } from '@/components/LocationAutocomplete';
 import { DateTimePicker } from '@/components/DateTimePicker';
 import { useEventSync } from '@/hooks/useEventSync';
-import { EventService } from '@/services/EventService';
+import { EventService, ValidationError } from '@/services/EventService';
 import { FIREBASE_AUTH } from '@/firebaseConfig';
+import { useContacts } from '@/context/ContactsContext';
 
 type Participant = {
   id: string;
+  userId?: string;
   name: string;
   email?: string;
   phoneNumber?: string;
@@ -22,77 +24,51 @@ type Participant = {
   image?: { uri: string };
 };
 
+function initialEvent(selectedDateParam: string | null) {
+  const now = new Date();
+  const startDate = selectedDateParam ? new Date(selectedDateParam) : now;
+  if (selectedDateParam) {
+    startDate.setHours(now.getHours(), now.getMinutes(), 0, 0);
+  }
+  const endDate = new Date(startDate);
+  endDate.setHours(endDate.getHours() + 1);
+  return { title: '', startDate, endDate, location: '', notes: '' };
+}
+
 export default function EventScreen() {
   const router = useRouter();
   const { isDark } = useTheme();
   const { refreshEvents } = useCalendar();
+  const { getContact } = useContacts();
   const params = useLocalSearchParams();
-  const id = typeof params.id === 'string' ? params.id : null;
-  const calendarId = typeof params.calendarId === 'string' ? params.calendarId : null;
-  const forceNew = typeof params.forceNew === 'string' ? params.forceNew === 'true' : false;
-  const selectedDateParam = typeof params.selectedDate === 'string' ? params.selectedDate : null;
+  const id = typeof params.id === 'string' && params.id ? params.id : null;
+  const calendarId = typeof params.calendarId === 'string' && params.calendarId ? params.calendarId : null;
+  const selectedDateParam = typeof params.selectedDate === 'string' && params.selectedDate ? params.selectedDate : null;
   const { saveEvent, updateEvent, loading: isSaving, deleteEvent } = useEventSync();
-  
-  // Get the current time
-  const now = new Date();
-  const currentHour = now.getHours();
-  const currentMinute = now.getMinutes();
-  
-  // Create a date object for the selected date with current time
-  const getSelectedDateWithCurrentTime = () => {
-    if (selectedDateParam) {
-      const selectedDate = new Date(selectedDateParam);
-      selectedDate.setHours(currentHour, currentMinute, 0, 0);
-      return selectedDate;
-    }
-    return now;
-  };
-  
-  // Create a date object for the end time (1 hour after start)
-  const getEndDateWithOffset = (startDate: Date) => {
-    const endDate = new Date(startDate);
-    endDate.setHours(endDate.getHours() + 1);
-    return endDate;
-  };
-  
-  const [event, setEvent] = useState({
-    title: '',
-    startDate: getSelectedDateWithCurrentTime(),
-    endDate: getEndDateWithOffset(getSelectedDateWithCurrentTime()),
-    location: '',
-    notes: '',
-  });
+  const [event, setEvent] = useState(() => initialEvent(selectedDateParam));
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [showContactPicker, setShowContactPicker] = useState(false);
   const [contacts, setContacts] = useState<Participant[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [loadedEventId, setLoadedEventId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const canSave = !isSaving && !loading && (!id || loadedEventId === id);
 
-  // Function to reset form state
-  const resetFormState = () => {
-    const startDate = getSelectedDateWithCurrentTime();
-    const endDate = getEndDateWithOffset(startDate);
-    
-    setEvent({
-      title: '',
-      startDate: startDate,
-      endDate: endDate,
-      location: '',
-      notes: '',
-    });
+  const loadEvent = useCallback(async (isActive: () => boolean) => {
+    setLoading(true);
+    setLoadedEventId(null);
     setParticipants([]);
     setSearchQuery('');
     setError(null);
-  };
-
-  const loadEvent = async () => {
-    if (forceNew) {
+    if (!id) {
+      setEvent(initialEvent(selectedDateParam));
       setLoading(false);
       return;
     }
 
-    if (!id || !calendarId) {
+    if (!calendarId) {
+      setError('Calendar ID is missing. Reopen this event from the calendar.');
       setLoading(false);
       return;
     }
@@ -112,18 +88,21 @@ export default function EventScreen() {
           email: 'alice@example.com',
         },
       ]);
+      setLoadedEventId(id);
       setLoading(false);
       return;
     }
 
     try {
       const { status } = await Calendar.requestCalendarPermissionsAsync();
+      if (!isActive()) return;
       if (status !== 'granted') {
         setError('Calendar permission was denied');
         return;
       }
 
       const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
+      if (!isActive()) return;
       const calendar = calendars.find(cal => cal.id === calendarId);
       
       if (!calendar) {
@@ -135,10 +114,10 @@ export default function EventScreen() {
       try {
         // Get event from local calendar
         const eventDetails = await Calendar.getEventAsync(id);
+        if (!isActive()) return;
         
         if (!eventDetails) {
           setError('Event not found');
-          router.back();
           return;
         }
 
@@ -153,8 +132,9 @@ export default function EventScreen() {
 
         // Try to get attendees from local calendar first
         if ('attendees' in eventDetails) {
-          setParticipants((eventDetails.attendees as Array<{email?: string, name?: string, phoneNumber?: string}>).map(attendee => ({
+          setParticipants((eventDetails.attendees as Array<{email?: string, name?: string, phoneNumber?: string, userId?: string}>).map(attendee => ({
             id: attendee.email || attendee.name || '',
+            userId: attendee.userId,
             name: attendee.name || attendee.email || '',
             email: attendee.email || '',
             phoneNumber: attendee.phoneNumber || '',
@@ -165,113 +145,47 @@ export default function EventScreen() {
         try {
           const currentUser = FIREBASE_AUTH.currentUser;
           if (!currentUser) {
-            console.warn('No authenticated user found, skipping Firestore fetch');
+            setError('Sign in before editing this event.');
             return;
           }
           
           const eventService = new EventService(currentUser.uid);
-          const firestoreEvent = await eventService.getEvent(id);
+          const firestoreEvent = await eventService.getEventByLocalId(id);
+          if (!isActive()) return;
           
           if (firestoreEvent && firestoreEvent.attendees && firestoreEvent.attendees.length > 0) {
             // Update participants with Firestore data
-            setParticipants(firestoreEvent.attendees.map((attendee: {name?: string, email?: string, phoneNumber?: string}) => ({
+            setParticipants(firestoreEvent.attendees.map((attendee: {name?: string, email?: string, phoneNumber?: string, userId?: string}) => ({
               id: attendee.email || attendee.name || '',
+              userId: attendee.userId,
               name: attendee.name || attendee.email || '',
               email: attendee.email || '',
               phoneNumber: attendee.phoneNumber || '',
             })));
           }
+          setLoadedEventId(id);
         } catch (firestoreErr) {
+          if (!isActive()) return;
           console.error('Error fetching event from Firestore:', firestoreErr);
-          // Continue with local calendar data if Firestore fetch fails
+          setError('Failed to load invitation details. Reopen this event before saving.');
         }
       } catch (eventErr) {
+        if (!isActive()) return;
         console.error('Error loading event:', eventErr);
         setError('Event not found');
-        router.back();
       }
     } catch (err) {
+      if (!isActive()) return;
       setError('Failed to load event details');
       console.error('Error loading event:', err);
     } finally {
-      setLoading(false);
+      if (isActive()) setLoading(false);
     }
-  };
+  }, [id, calendarId, selectedDateParam]);
 
-  const loadContacts = async () => {
+  const loadContacts = useCallback(async () => {
     if (Platform.OS === 'web') {
-      setContacts([
-        {
-          id: '1',
-          name: 'Geoff Brousseau',
-          email: 'imaweinerdog@gmail.com',
-          phoneNumber: '818-481-0612',
-          imageAvailable: false
-        },
-        {
-          id: '2',
-          name: 'John Doe',
-          email: 'john.doe@example.com',
-          phoneNumber: '555-123-4567',
-          imageAvailable: false
-        },
-        {
-          id: '3',
-          name: 'Jane Smith',
-          email: 'jane.smith@example.com',
-          phoneNumber: '555-987-6543',
-          imageAvailable: false
-        },
-        {
-          id: '4',
-          name: 'Mike Johnson',
-          email: 'mike.johnson@example.com',
-          phoneNumber: '555-456-7890',
-          imageAvailable: false
-        },
-        {
-          id: '5',
-          name: 'Sarah Williams',
-          email: 'sarah.williams@example.com',
-          phoneNumber: '555-789-0123',
-          imageAvailable: false
-        },
-        {
-          id: '6',
-          name: 'David Brown',
-          email: 'david.brown@example.com',
-          phoneNumber: '555-234-5678',
-          imageAvailable: false
-        },
-        {
-          id: '7',
-          name: 'Emily Davis',
-          email: 'emily.davis@example.com',
-          phoneNumber: '555-678-9012',
-          imageAvailable: false
-        },
-        {
-          id: '8',
-          name: 'Robert Wilson',
-          email: 'robert.wilson@example.com',
-          phoneNumber: '555-345-6789',
-          imageAvailable: false
-        },
-        {
-          id: '9',
-          name: 'Lisa Anderson',
-          email: 'lisa.anderson@example.com',
-          phoneNumber: '555-890-1234',
-          imageAvailable: false
-        },
-        {
-          id: '10',
-          name: 'James Taylor',
-          email: 'james.taylor@example.com',
-          phoneNumber: '555-567-8901',
-          imageAvailable: false
-        }
-      ]);
+      setContacts([]);
       return;
     }
 
@@ -304,12 +218,17 @@ export default function EventScreen() {
     } catch (err) {
       console.error('Error loading contacts:', err);
     }
-  };
+  }, []);
+
+  useFocusEffect(useCallback(() => {
+    let active = true;
+    void loadEvent(() => active);
+    return () => { active = false; };
+  }, [loadEvent]));
 
   useEffect(() => {
-    loadEvent();
     loadContacts();
-  }, [id, calendarId]);
+  }, [loadContacts]);
 
   const handleDeleteEvent = async () => {
     if (!id || !calendarId) {
@@ -346,15 +265,12 @@ export default function EventScreen() {
                 // Use EventService to delete the event (this will also remove invitations)
                 await deleteEvent(id);
                 
-                // Reset form state
-                resetFormState();
-                
                 // Refresh the calendar view
                 await refreshEvents(new Date());
                 router.back();
               } catch (err) {
                 console.error('Error deleting event:', err);
-                setError('Failed to delete event');
+                setError(err instanceof Error ? err.message : 'Failed to delete event');
               }
             }
           }
@@ -367,6 +283,7 @@ export default function EventScreen() {
   };
 
   const handleSaveEvent = async () => {
+    if (!canSave) return;
     try {
       if (Platform.OS !== 'web') {
         const { status } = await Calendar.requestCalendarPermissionsAsync();
@@ -383,6 +300,7 @@ export default function EventScreen() {
         location: event.location,
         notes: event.notes,
         attendees: participants.map(participant => ({
+          userId: participant.userId,
           name: participant.name,
           email: participant.email,
           phoneNumber: participant.phoneNumber,
@@ -390,7 +308,7 @@ export default function EventScreen() {
         })),
       };
 
-      if (forceNew || !id) {
+      if (!id) {
         const savedEvent = await saveEvent(eventDetails);
         if (!savedEvent) {
           throw new Error('Failed to save event');
@@ -402,9 +320,6 @@ export default function EventScreen() {
         }
       }
 
-      // Reset form state
-      resetFormState();
-      
       await refreshEvents(new Date());
       
       // Send notifications to participants if available
@@ -423,14 +338,20 @@ export default function EventScreen() {
 
       router.back();
     } catch (err) {
-      console.error('Error saving event:', err);
-      setError('Failed to save event');
+      const message = err instanceof Error ? err.message : 'Failed to save event';
+      setError(message);
+      if (err instanceof ValidationError) {
+        Alert.alert('Check event details', message);
+      } else {
+        console.error('Error saving event:', err);
+      }
     }
   };
 
   const addParticipant = (contact: Participant) => {
     if (!participants.find(p => p.id === contact.id)) {
-      setParticipants([...participants, contact]);
+      const matched = getContact(contact.id);
+      setParticipants([...participants, { ...contact, userId: matched?.userId }]);
     }
     setSearchQuery('');
   };
@@ -463,7 +384,7 @@ export default function EventScreen() {
     <ScrollView style={[styles.container, isDark && styles.containerDark]}>
       <View style={styles.form}>
         {error && (
-          <View style={styles.errorContainer}>
+          <View accessible accessibilityRole="alert" style={styles.errorContainer}>
             <Text style={styles.errorText}>{error}</Text>
           </View>
         )}
@@ -653,7 +574,9 @@ export default function EventScreen() {
               ) : (
                 <View style={styles.noContactsMessage}>
                   <Text style={[styles.noContactsText, isDark && styles.textMuted]}>
-                    {searchQuery.trim() 
+                    {Platform.OS === 'web'
+                      ? 'Device contacts are not available in a browser. Use the Android or iOS app.'
+                      : searchQuery.trim()
                       ? 'No contacts found matching your search'
                       : 'No more contacts available to add'}
                   </Text>
@@ -688,9 +611,9 @@ export default function EventScreen() {
           )}
 
           <Pressable 
-            style={[styles.saveButton, isSaving && styles.buttonDisabled]} 
+            style={[styles.saveButton, !canSave && styles.buttonDisabled]}
             onPress={handleSaveEvent}
-            disabled={isSaving}>
+            disabled={!canSave}>
             <Save size={20} color="#ffffff" />
             <Text style={styles.saveButtonText}>
               {isSaving ? 'Saving...' : id ? 'Save Changes' : 'Create Event'}

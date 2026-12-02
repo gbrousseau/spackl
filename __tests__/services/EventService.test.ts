@@ -1,119 +1,189 @@
+import { Platform } from 'react-native';
+import * as Calendar from 'expo-calendar/legacy';
 import { EventService, ValidationError } from '@/services/EventService';
-import { getDoc, setDoc, updateDoc } from 'firebase/firestore';
-
-jest.mock('react-native', () => ({
-  Platform: { OS: 'web' },
-}));
+import { EventRepository } from '@/services/EventRepository';
+import { LocalEventMappingService } from '@/services/LocalEventMappingService';
+import { EventDetails, SavedEvent } from '@/types/calendar';
 
 jest.mock('expo-calendar/legacy', () => ({
-  Availability: { BUSY: 'BUSY' },
-  EventStatus: { CONFIRMED: 'CONFIRMED' },
+  Availability: { BUSY: 'busy' },
+  EntityTypes: { EVENT: 'event' },
+  requestCalendarPermissionsAsync: jest.fn(),
+  getCalendarsAsync: jest.fn(),
+  createEventAsync: jest.fn(),
+  updateEventAsync: jest.fn(),
+  deleteEventAsync: jest.fn(),
+  getEventAsync: jest.fn(),
 }));
 
-jest.mock('@/firebaseConfig', () => ({
-  FIREBASE_FIRESTORE: {},
-}));
+const details: EventDetails = {
+  title: 'Team sync',
+  startDate: new Date('2026-01-01T10:00:00Z'),
+  endDate: new Date('2026-01-01T11:00:00Z'),
+};
+const saved: SavedEvent = {
+  ...details,
+  id: 'cloud-event',
+  schemaVersion: 2,
+  revision: 1,
+  ownerId: 'owner',
+  organizer: { name: 'Host', email: 'host@example.com' },
+  status: 'active',
+  createdAt: new Date(),
+  updatedAt: new Date(),
+  attendees: [],
+};
+const mapping = {
+  eventId: saved.id,
+  eventOwnerId: 'owner',
+  localEventId: 'phone-event',
+  localCalendarId: 'calendar',
+};
+const repository = {
+  newId: jest.spyOn(EventRepository.prototype, 'newId'),
+  get: jest.spyOn(EventRepository.prototype, 'get'),
+  save: jest.spyOn(EventRepository.prototype, 'save'),
+};
+const mappings = {
+  findByLocalId: jest.spyOn(
+    LocalEventMappingService.prototype,
+    'findByLocalId',
+  ),
+  get: jest.spyOn(LocalEventMappingService.prototype, 'get'),
+  remove: jest.spyOn(LocalEventMappingService.prototype, 'remove'),
+};
 
-jest.mock('firebase/firestore', () => {
-  const fromDate = (date: Date) => ({
-    toDate: () => date,
-    seconds: Math.floor(date.getTime() / 1000),
-  });
-
-  return {
-    collection: jest.fn(() => ({ id: 'collection-ref' })),
-    doc: jest.fn((...args: string[]) => ({
-      id: args[args.length - 1] || 'doc-id',
-      path: args.join('/'),
-    })),
-    getDoc: jest.fn(),
-    setDoc: jest.fn(),
-    updateDoc: jest.fn(),
-    deleteDoc: jest.fn(),
-    arrayUnion: jest.fn((value: unknown) => value),
-    Timestamp: { fromDate },
-  };
-});
-
-describe('EventService', () => {
+describe('EventService canonical storage', () => {
+  const originalOS = Platform.OS;
   beforeEach(() => {
     jest.clearAllMocks();
+    Platform.OS = 'android';
+    repository.newId.mockReturnValue(saved.id);
+    repository.get.mockResolvedValue(saved);
+    repository.save.mockResolvedValue(undefined);
+    mappings.get.mockResolvedValue(mapping);
+    mappings.findByLocalId.mockResolvedValue(mapping);
+    mappings.remove.mockResolvedValue(undefined);
+    jest
+      .mocked(Calendar.requestCalendarPermissionsAsync)
+      .mockResolvedValue({ status: 'granted' } as Calendar.PermissionResponse);
+    jest
+      .mocked(Calendar.getCalendarsAsync)
+      .mockResolvedValue([
+        { id: 'calendar', isPrimary: false, allowsModifications: true },
+      ] as Calendar.Calendar[]);
+    jest.mocked(Calendar.createEventAsync).mockResolvedValue('phone-event');
+    jest.mocked(Calendar.updateEventAsync).mockResolvedValue('phone-event');
+  });
+  afterEach(() => {
+    Platform.OS = originalOS;
   });
 
-  it('throws when userId is missing', () => {
-    expect(() => new EventService('')).toThrow('User ID is required');
-  });
-
-  it('rejects saveEvent when title is missing', async () => {
-    const service = new EventService('user-1');
-
+  it('rejects invalid dates and missing titles before native or cloud writes', async () => {
+    const service = new EventService('owner');
+    await expect(service.saveEvent({ ...details, title: ' ' })).rejects.toThrow(
+      ValidationError,
+    );
     await expect(
-      service.saveEvent({
-        title: '   ',
-        startDate: new Date('2026-01-01T10:00:00Z'),
-        endDate: new Date('2026-01-01T11:00:00Z'),
-      })
-    ).rejects.toThrow(ValidationError);
-  });
-
-  it('rejects saveEvent when end date is before start date', async () => {
-    const service = new EventService('user-1');
-
+      service.saveEvent({ ...details, startDate: new Date('invalid') }),
+    ).rejects.toThrow('Valid start date');
     await expect(
-      service.saveEvent({
-        title: 'Bad date event',
-        startDate: new Date('2026-01-01T11:00:00Z'),
-        endDate: new Date('2026-01-01T10:00:00Z'),
-      })
-    ).rejects.toThrow('End date cannot be before start date');
+      service.saveEvent({ ...details, endDate: details.startDate }),
+    ).rejects.toThrow('after start date');
+    expect(Calendar.createEventAsync).not.toHaveBeenCalled();
+    expect(repository.save).not.toHaveBeenCalled();
   });
 
-  it('rejects saveEvent when attendee email is invalid', async () => {
-    const service = new EventService('user-1');
+  it('saves independent cloud and native IDs atomically with a device mapping', async () => {
+    const event = await new EventService('owner').saveEvent(details);
+    expect(event.id).toBe('cloud-event');
+    expect(event).not.toHaveProperty('localCalendarId');
+    expect(repository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'cloud-event',
+        ownerId: 'owner',
+        revision: 1,
+        status: 'active',
+      }),
+      null,
+      mapping,
+    );
+    expect(Calendar.createEventAsync).toHaveBeenCalledWith(
+      'calendar',
+      expect.objectContaining({ title: details.title }),
+    );
+  });
 
+  it('rejects ambiguous phone-only invitations without guessing a country', async () => {
     await expect(
-      service.saveEvent({
-        title: 'Team sync',
-        startDate: new Date('2026-01-01T10:00:00Z'),
-        endDate: new Date('2026-01-01T11:00:00Z'),
-        attendees: [{ email: 'not-an-email' }],
-      })
-    ).rejects.toThrow('Invalid email for attendee 1');
+      new EventService('owner').saveEvent({
+        ...details,
+        attendees: [{ phoneNumber: '(555) 555-0123' }],
+      }),
+    ).rejects.toThrow('+country code');
+    expect(Calendar.createEventAsync).not.toHaveBeenCalled();
   });
 
-  it('saves a valid event to firestore for a new user event document', async () => {
-    const service = new EventService('user-1');
-    (getDoc as jest.Mock).mockResolvedValue({
-      exists: () => false,
-      data: () => ({}),
-    });
-
-    const result = await service.saveEvent({
-      title: 'Team sync',
-      startDate: new Date('2026-01-01T10:00:00Z'),
-      endDate: new Date('2026-01-01T11:00:00Z'),
-      location: 'Room 1',
-      notes: 'Agenda review',
-    });
-
-    expect(result.title).toBe('Team sync');
-    expect(setDoc).toHaveBeenCalledTimes(1);
-    expect(updateDoc).not.toHaveBeenCalled();
+  it('rejects more than the atomic recipient limit before creating a phone event', async () => {
+    const attendees = Array.from({ length: 101 }, (_, index) => ({
+      email: `guest${index}@example.com`,
+    }));
+    await expect(
+      new EventService('owner').saveEvent({ ...details, attendees }),
+    ).rejects.toThrow('up to 100');
+    expect(Calendar.createEventAsync).not.toHaveBeenCalled();
   });
 
-  it('updates firestore array when events document already exists', async () => {
-    const service = new EventService('user-1');
-    (getDoc as jest.Mock).mockResolvedValue({
-      exists: () => true,
-      data: () => ({ events: [] }),
-    });
+  it('rolls back a newly created phone event when the atomic cloud save fails', async () => {
+    repository.save.mockRejectedValueOnce(new Error('offline'));
+    await expect(new EventService('owner').saveEvent(details)).rejects.toThrow(
+      'offline',
+    );
+    expect(Calendar.deleteEventAsync).toHaveBeenCalledWith('phone-event');
+  });
 
-    await service.saveEvent({
-      title: 'Existing doc event',
-      startDate: new Date('2026-02-01T10:00:00Z'),
-      endDate: new Date('2026-02-01T11:00:00Z'),
+  it('resolves a phone event through its mapping before updating the canonical event', async () => {
+    await new EventService('owner').updateEventByLocalId('phone-event', {
+      title: 'Changed',
     });
+    expect(repository.get).toHaveBeenCalledWith('cloud-event');
+    expect(repository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'cloud-event',
+        revision: 2,
+        title: 'Changed',
+      }),
+      saved,
+    );
+    expect(Calendar.updateEventAsync).toHaveBeenCalledWith(
+      'phone-event',
+      expect.objectContaining({ title: 'Changed' }),
+    );
+    expect(Calendar.createEventAsync).not.toHaveBeenCalled();
+  });
 
-    expect(updateDoc).toHaveBeenCalledTimes(1);
+  it('retains a cancellation tombstone rather than deleting the cloud identity', async () => {
+    await new EventService('owner').deleteEventByLocalId('phone-event');
+    expect(repository.save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: saved.id,
+        status: 'cancelled',
+        revision: 2,
+      }),
+      saved,
+    );
+    expect(Calendar.deleteEventAsync).toHaveBeenCalledWith('phone-event');
+    expect(mappings.remove).toHaveBeenCalledWith(saved.id);
+  });
+
+  it('does not edit the organizer event when a native ID maps to an invitation', async () => {
+    mappings.findByLocalId.mockResolvedValueOnce({
+      ...mapping,
+      eventOwnerId: 'someone-else',
+    });
+    await expect(
+      new EventService('owner').updateEventByLocalId('phone-event', details),
+    ).rejects.toThrow('Only the organizer');
+    expect(repository.save).not.toHaveBeenCalled();
   });
 });

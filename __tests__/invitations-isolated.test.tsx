@@ -22,6 +22,14 @@ jest.mock('firebase/firestore', () => ({
 
 jest.mock('expo-calendar/legacy', () => ({}));
 
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ push: jest.fn() }),
+  useFocusEffect: (callback: () => void) => {
+    const { useEffect } = jest.requireActual('react');
+    useEffect(callback, [callback]);
+  },
+}));
+
 import InvitationsScreen from '@/app/(tabs)/invitations';
 
 describe('InvitationsScreen isolated', () => {

@@ -1,51 +1,33 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, Switch, Pressable, Platform, Modal, ActivityIndicator } from 'react-native';
-import { Bell, Share, Lock, CircleHelp as HelpCircle, LogOut, Moon, Users, Clock, Calendar, ChevronRight, X } from 'lucide-react-native';
+import { View, Text, StyleSheet, ScrollView, Switch, Pressable, Platform, ActivityIndicator } from 'react-native';
+import { Bell, Lock, CircleHelp as HelpCircle, LogOut, Moon, Clock, ChevronRight } from 'lucide-react-native';
 import { useTheme } from '@/context/ThemeContext';
 import { useNotifications } from '@/context/NotificationContext';
 import { useUserSettings } from '@/hooks/useUserSettings';
-import { useContacts } from '@/context/ContactsContext';
 import { useAuth } from '@/context/AuthContext';
-import { SharedContactsService, SharedContact, SharingPermission, SharingDuration } from '@/services/SharedContactsService';
+import { SharedCalendars } from '@/components/SharedCalendars';
+import { useRouter } from 'expo-router';
 
 export default function SettingsScreen() {
+  const router = useRouter();
   const { isDark, toggleTheme } = useTheme();
   const { isEnabled: notificationsEnabled, toggleNotifications } = useNotifications();
   const { saveSettings, getSettings, loading } = useUserSettings();
-  const { contacts } = useContacts();
   const { signOut, user } = useAuth();
   
-  const [showContactPicker, setShowContactPicker] = useState(false);
   const [eventReminders, setEventReminders] = useState(false);
-  const [calendarSharing, setCalendarSharing] = useState(false);
-  const [sharedContacts, setSharedContacts] = useState<SharedContact[]>([]);
   const [savingSettings, setSavingSettings] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     loadSettings();
-    if (user?.uid) {
-      loadSharedContacts();
-    }
   }, [user?.uid]);
-
-  const loadSharedContacts = async () => {
-    try {
-      const sharedContactsService = new SharedContactsService(user!.uid);
-      const shared = await sharedContactsService.getSharedContacts();
-      setSharedContacts(shared);
-    } catch (err) {
-      console.error('Error loading shared contacts:', err);
-      setError('Failed to load shared contacts');
-    }
-  };
 
   const loadSettings = async () => {
     try {
       const settings = await getSettings();
       if (settings) {
         setEventReminders(settings.notifications?.eventReminders ?? false);
-        setCalendarSharing(settings.privacy?.shareCalendar ?? false);
       }
     } catch (err) {
       console.error('Error loading settings:', err);
@@ -77,77 +59,6 @@ export default function SettingsScreen() {
     }
   };
 
-  const handleCalendarSharingToggle = async () => {
-    setSavingSettings(true);
-    try {
-      const newValue = !calendarSharing;
-      const success = await saveSettings({
-        privacy: {
-          shareCalendar: newValue,
-          profileVisibility: 'contacts',
-          showEmail: false,
-        },
-      });
-
-      if (success) {
-        setCalendarSharing(newValue);
-        if (!newValue) {
-          setSharedContacts([]);
-        }
-      }
-    } catch (err) {
-      console.error('Error saving calendar sharing setting:', err);
-      setError('Failed to update calendar sharing');
-    } finally {
-      setSavingSettings(false);
-    }
-  };
-
-  const handleShareWithContact = async (
-    contactId: string,
-    permission: SharingPermission = 'view',
-    duration: SharingDuration = 'permanent'
-  ) => {
-    if (!user?.uid) return;
-
-    try {
-      const sharedContactsService = new SharedContactsService(user.uid);
-      const newSharedContact = await sharedContactsService.shareContact(
-        contactId,
-        permission,
-        duration
-      );
-
-      setSharedContacts(prev => [...prev, newSharedContact]);
-      setShowContactPicker(false);
-
-      // Save to backend
-      await saveSettings({
-        privacy: {
-          shareCalendar: true,
-          profileVisibility: 'contacts',
-          showEmail: false,
-        },
-      });
-    } catch (err) {
-      console.error('Error saving shared contacts:', err);
-      setError('Failed to share calendar');
-    }
-  };
-
-  const handleRemoveSharedContact = async (sharedContactId: string) => {
-    if (!user?.uid) return;
-
-    try {
-      const sharedContactsService = new SharedContactsService(user.uid);
-      await sharedContactsService.removeSharedContact(sharedContactId);
-      setSharedContacts(prev => prev.filter(sc => sc.id !== sharedContactId));
-    } catch (err) {
-      console.error('Error removing shared contact:', err);
-      setError('Failed to remove shared contact');
-    }
-  };
-
   if (loading) {
     return (
       <View style={[styles.loadingContainer, isDark && styles.containerDark]}>
@@ -158,6 +69,19 @@ export default function SettingsScreen() {
 
   return (
     <ScrollView style={[styles.container, isDark && styles.containerDark]}>
+      <View style={styles.section}>
+        <Text style={[styles.sectionTitle, isDark && styles.textLight]}>Account</Text>
+        <Pressable
+          accessibilityRole="button"
+          style={[styles.settingItem, isDark && styles.settingItemDark]}
+          onPress={() => router.push('/account')}
+        >
+          <Text style={[styles.settingText, isDark && styles.textLight]}>
+            Email Verification & Contact Discovery
+          </Text>
+          <ChevronRight size={20} color={isDark ? '#94a3b8' : '#64748b'} />
+        </Pressable>
+      </View>
       {error && (
         <View style={styles.errorContainer}>
           <Text style={styles.errorText}>{error}</Text>
@@ -221,67 +145,7 @@ export default function SettingsScreen() {
         </View>
       </View>
 
-      <View style={styles.section}>
-        <Text style={[styles.sectionTitle, isDark && styles.textLight]}>Calendar Sharing</Text>
-        <View style={[styles.settingItem, isDark && styles.settingItemDark]}>
-          <View style={styles.settingContent}>
-            <Calendar size={20} color={isDark ? '#94a3b8' : '#64748b'} />
-            <View style={styles.settingTextContainer}>
-              <Text style={[styles.settingText, isDark && styles.textLight]}>Share Calendar</Text>
-              <Text style={[styles.settingDescription, isDark && styles.textMuted]}>
-                Allow contacts to view your calendar
-              </Text>
-            </View>
-          </View>
-          <Switch
-            value={calendarSharing}
-            onValueChange={handleCalendarSharingToggle}
-            trackColor={{ false: '#e2e8f0', true: '#0891b2' }}
-            thumbColor="#ffffff"
-            disabled={savingSettings}
-          />
-        </View>
-
-        {calendarSharing && (
-          <>
-            <Pressable
-              style={[styles.settingItem, isDark && styles.settingItemDark]}
-              onPress={() => setShowContactPicker(true)}>
-              <View style={styles.settingContent}>
-                <Users size={20} color={isDark ? '#94a3b8' : '#64748b'} />
-                <Text style={[styles.settingText, isDark && styles.textLight]}>
-                  Manage Shared Contacts
-                </Text>
-              </View>
-              <ChevronRight size={20} color={isDark ? '#94a3b8' : '#64748b'} />
-            </Pressable>
-
-            {sharedContacts.map(shared => {
-              const contact = contacts.find(c => c.id === shared.contactId);
-              if (!contact) return null;
-
-              return (
-                <View
-                  key={shared.id}
-                  style={[styles.sharedContact, isDark && styles.sharedContactDark]}>
-                  <View style={styles.sharedContactInfo}>
-                    <Text style={[styles.sharedContactName, isDark && styles.textLight]}>
-                      {contact.name}
-                    </Text>
-                    <Text style={[styles.sharedContactDetails, isDark && styles.textMuted]}>
-                      {shared.permission} access • {shared.duration === 'permanent' ? 'Permanent' : `${shared.duration} remaining`}
-                    </Text>
-                  </View>
-                  <Pressable
-                    onPress={() => handleRemoveSharedContact(shared.id)}>
-                    <X size={20} color="#ef4444" />
-                  </Pressable>
-                </View>
-              );
-            })}
-          </>
-        )}
-      </View>
+      <SharedCalendars />
 
       <View style={styles.section}>
         <Text style={[styles.sectionTitle, isDark && styles.textLight]}>Security</Text>
@@ -312,45 +176,6 @@ export default function SettingsScreen() {
         <Text style={styles.logoutText}>Log Out</Text>
       </Pressable>
 
-      <Modal
-        visible={showContactPicker}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowContactPicker(false)}>
-        <View style={styles.modalOverlay}>
-          <View style={[styles.modalContent, isDark && styles.modalContentDark]}>
-            <View style={styles.modalHeader}>
-              <Text style={[styles.modalTitle, isDark && styles.textLight]}>Share Calendar</Text>
-              <Pressable onPress={() => setShowContactPicker(false)}>
-                <X size={24} color={isDark ? '#94a3b8' : '#64748b'} />
-              </Pressable>
-            </View>
-
-            <ScrollView style={styles.contactsList}>
-              {contacts
-                .filter(contact => !sharedContacts.some(sc => sc.contactId === contact.id))
-                .map(contact => (
-                  <Pressable
-                    key={contact.id}
-                    style={[styles.contactItem, isDark && styles.contactItemDark]}
-                    onPress={() => handleShareWithContact(contact.id, 'view', 'permanent')}>
-                    <View style={styles.contactInfo}>
-                      <Text style={[styles.contactName, isDark && styles.textLight]}>
-                        {contact.name}
-                      </Text>
-                      {contact.email && (
-                        <Text style={[styles.contactEmail, isDark && styles.textMuted]}>
-                          {contact.email}
-                        </Text>
-                      )}
-                    </View>
-                    <Share size={20} color={isDark ? '#94a3b8' : '#64748b'} />
-                  </Pressable>
-                ))}
-            </ScrollView>
-          </View>
-        </View>
-      </Modal>
     </ScrollView>
   );
 }

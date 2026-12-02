@@ -1,16 +1,19 @@
 export function getRedirectTarget(
   user: unknown,
   firstSegment: string | undefined,
-  pathname: string
+  pathname: string,
+  initializing = false
 ): '/(auth)' | '/(tabs)' | null {
-  const inAuthGroup = firstSegment === '(auth)' || firstSegment === 'auth';
-  const inTabsGroup = firstSegment === '(tabs)';
+  if (initializing) return null;
 
-  if (!user && !inAuthGroup && !pathname.startsWith('/auth')) {
+  const inAuthGroup = firstSegment === '(auth)' || firstSegment === 'auth';
+  const inLegal = firstSegment === 'legal' || pathname === '/legal' || pathname.startsWith('/legal/');
+
+  if (!user && !inAuthGroup && !inLegal) {
     return '/(auth)';
   }
 
-  if (user && !inTabsGroup && !pathname.startsWith('/tabs')) {
+  if (user && inAuthGroup) {
     return '/(tabs)';
   }
 

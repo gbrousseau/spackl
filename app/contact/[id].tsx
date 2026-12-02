@@ -10,7 +10,7 @@ export default function ContactProfileScreen() {
   const { id } = useLocalSearchParams();
   const router = useRouter();
   const { isDark } = useTheme();
-  const { groups, addGroup, addMemberToGroup, removeMemberFromGroup, getContactGroups } = useGroups();
+  const { groups, error: groupsError, addGroup, addMemberToGroup, removeMemberFromGroup, getContactGroups } = useGroups();
   const { getContact, loading, error } = useContacts();
   const [showAddToGroup, setShowAddToGroup] = useState(false);
   const [showCreateGroup, setShowCreateGroup] = useState(false);
@@ -21,16 +21,16 @@ export default function ContactProfileScreen() {
 
   const handleCreateGroup = async () => {
     if (newGroupName.trim()) {
-      await addGroup(newGroupName.trim());
-      setNewGroupName('');
-      setShowCreateGroup(false);
+      if (await addGroup(newGroupName.trim())) {
+        setNewGroupName('');
+        setShowCreateGroup(false);
+      }
     }
   };
 
   const handleAddToGroup = async (group: Group) => {
     if (contact) {
-      await addMemberToGroup(group.id, contact);
-      setShowAddToGroup(false);
+      if (await addMemberToGroup(group.id, contact)) setShowAddToGroup(false);
     }
   };
 
@@ -71,6 +71,7 @@ export default function ContactProfileScreen() {
       </View>
 
       <ScrollView style={styles.content}>
+        {groupsError && <Text accessibilityRole="alert" style={styles.errorText}>{groupsError}</Text>}
         <View style={[styles.profileSection, isDark && styles.sectionDark]}>
           {contact.image ? (
             <Image source={contact.image} style={styles.profileImage} />
@@ -80,6 +81,9 @@ export default function ContactProfileScreen() {
             </View>
           )}
           <Text style={[styles.name, isDark && styles.textLight]}>{contact.name}</Text>
+          {contact.userId && (
+            <Text style={[styles.email, isDark && styles.textMuted]}>On Spackl</Text>
+          )}
           {contact.email && (
             <Text style={[styles.email, isDark && styles.textMuted]}>{contact.email}</Text>
           )}
@@ -138,6 +142,7 @@ export default function ContactProfileScreen() {
         onRequestClose={() => setShowAddToGroup(false)}>
         <View style={styles.modalOverlay}>
           <View style={[styles.modalContent, isDark && styles.modalContentDark]}>
+            {groupsError && <Text accessibilityRole="alert" style={styles.errorText}>{groupsError}</Text>}
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, isDark && styles.textLight]}>Add to Group</Text>
               <Pressable onPress={() => setShowAddToGroup(false)}>
@@ -186,6 +191,7 @@ export default function ContactProfileScreen() {
         onRequestClose={() => setShowCreateGroup(false)}>
         <View style={styles.modalOverlay}>
           <View style={[styles.modalContent, isDark && styles.modalContentDark]}>
+            {groupsError && <Text accessibilityRole="alert" style={styles.errorText}>{groupsError}</Text>}
             <View style={styles.modalHeader}>
               <Text style={[styles.modalTitle, isDark && styles.textLight]}>Create New Group</Text>
               <Pressable onPress={() => setShowCreateGroup(false)}>
