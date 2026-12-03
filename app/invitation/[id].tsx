@@ -1,17 +1,29 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { View, Text, StyleSheet, Pressable, ActivityIndicator } from 'react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useRouter } from 'expo-router';
+import { useRoute, type RouteProp } from 'expo-router/react-navigation';
 import { Calendar as CalendarIcon, MapPin, Users, CheckCircle, Clock, XCircle } from 'lucide-react-native';
 import { useTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import { InvitationService } from '@/services/InvitationService';
 import { EventInvitation, InvitationStatus } from '@/types/calendar';
+import { useSync } from '@/context/SyncContext';
+
+type InvitationRoute = RouteProp<
+  { 'invitation/[id]': { id?: string | string[] } },
+  'invitation/[id]'
+>;
 
 export default function InvitationDetailsScreen() {
-  const { id } = useLocalSearchParams();
+  // Document IDs contain literal percent escapes; the local-search hook decodes them again.
+  const { params } = useRoute<InvitationRoute>();
+  const id = params?.id;
   const router = useRouter();
   const { isDark } = useTheme();
   const { user } = useAuth();
+  const currentUid = useRef(user?.uid);
+  currentUid.current = user?.uid;
+  const { revision, syncNow } = useSync();
   const [invitation, setInvitation] = useState<EventInvitation | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -41,15 +53,18 @@ export default function InvitationDetailsScreen() {
   useEffect(() => {
     loadInvitation();
     return () => { requestId.current++; };
-  }, [loadInvitation]);
+  }, [loadInvitation, revision]);
 
   const updateStatus = async (newStatus: InvitationStatus) => {
     try {
       setUpdatingStatus(true);
       setError(null);
       if (!service || !invitation) throw new Error('Invitation not found');
-      await service.respond(invitation.id, newStatus);
+      await service.respond(invitation.id, newStatus, () => {
+        if (currentUid.current !== user?.uid) throw new Error('Your account changed. Please retry.');
+      });
       setInvitation({ ...invitation, status: newStatus });
+      void syncNow();
     } catch (err) {
       console.error('Error updating status:', err);
       setError(err instanceof Error ? err.message : 'Failed to update status');

@@ -70,6 +70,23 @@ export default function ContactProfileScreen() {
         <Text style={[styles.headerTitle, isDark && styles.textLight]}>Contact Profile</Text>
       </View>
 
+      {contact.userId && (
+        <View style={[styles.section, isDark && styles.sectionDark]}>
+          <Pressable accessibilityRole="button" style={styles.addButton}
+            onPress={() => {
+              if (contact.userId) router.push({ pathname: '/availability/[uid]', params: { uid: contact.userId } });
+            }}>
+            <Text style={styles.addButtonText}>View Shared Availability</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" style={styles.addButton} onPress={() => router.push('/sharing')}>
+            <Text style={styles.addButtonText}>Manage Calendar Sharing</Text>
+          </Pressable>
+          <Text style={[styles.groupMembers, isDark && styles.textMuted]}>
+            Viewing requires this contact to grant you access. Sharing is not automatic.
+          </Text>
+        </View>
+      )}
+
       <ScrollView style={styles.content}>
         {groupsError && <Text accessibilityRole="alert" style={styles.errorText}>{groupsError}</Text>}
         <View style={[styles.profileSection, isDark && styles.sectionDark]}>

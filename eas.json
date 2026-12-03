@@ -12,9 +12,13 @@
       }
     },
     "preview": {
+      "environment": "preview",
+      "developmentClient": false,
+      "credentialsSource": "remote",
       "distribution": "internal",
       "android": {
-        "buildType": "apk"
+        "buildType": "apk",
+        "autoIncrement": true
       }
     },
     "production": {

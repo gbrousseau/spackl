@@ -1,7 +1,8 @@
 import { Platform } from 'react-native';
 import * as Calendar from 'expo-calendar/legacy';
 import { EventDetails, SavedEvent } from '@/types/calendar';
-import { EventRepository, invitationRecipient } from './EventRepository';
+import { EventRepository } from './EventRepository';
+import { deduplicateInvitees } from '@/lib/invitationRecipients';
 import {
   LocalEventMappingService,
   LocalEventMapping,
@@ -23,6 +24,7 @@ export class EventService {
   constructor(
     private readonly userId: string,
     private readonly organizer = { name: 'Organizer', email: '' },
+    private readonly checkActive: () => void = () => {},
   ) {
     if (!userId) throw new Error('User ID is required');
     this.repository = new EventRepository(userId);
@@ -50,17 +52,12 @@ export class EventService {
       throw new ValidationError('End date must be after start date');
     if (details.notes && details.notes.length > 1000)
       throw new ValidationError('Notes cannot exceed 1000 characters');
-    if ((details.attendees?.length ?? 0) > 100)
-      throw new ValidationError('An event can invite up to 100 contacts');
-    details.attendees?.forEach((attendee, index) => {
-      if (
-        attendee.email &&
-        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(attendee.email.trim())
-      ) {
-        throw new ValidationError(`Invalid email for attendee ${index + 1}`);
-      }
-      invitationRecipient(attendee);
-    });
+    try {
+      deduplicateInvitees(details.attendees ?? []);
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      throw new ValidationError(error.message);
+    }
   }
 
   private clean(details: EventDetails): EventDetails {
@@ -70,7 +67,7 @@ export class EventService {
       endDate: details.endDate,
       location: details.location ?? '',
       notes: details.notes ?? '',
-      attendees: (details.attendees ?? []).map((attendee) => ({
+      attendees: deduplicateInvitees(details.attendees ?? []).map((attendee) => ({
         ...(attendee.userId ? { userId: attendee.userId } : {}),
         ...(attendee.name ? { name: attendee.name } : {}),
         ...(attendee.email
@@ -98,6 +95,7 @@ export class EventService {
     event: EventDetails,
   ): Promise<void> {
     try {
+      this.checkActive();
       await Calendar.updateEventAsync(localEventId, this.localDetails(event));
     } catch (error) {
       throw new Error(
@@ -108,6 +106,7 @@ export class EventService {
   }
 
   async saveEvent(details: EventDetails): Promise<SavedEvent> {
+    this.checkActive();
     this.validate(details);
     const now = new Date();
     const event: SavedEvent = {
@@ -124,6 +123,7 @@ export class EventService {
     let mapping: LocalEventMapping | undefined;
     if (Platform.OS !== 'web') {
       const calendar = await writableCalendar();
+      this.checkActive();
       const localEventId = await Calendar.createEventAsync(
         calendar.id,
         this.localDetails(event),
@@ -136,6 +136,7 @@ export class EventService {
       };
     }
     try {
+      this.checkActive();
       await this.repository.save(event, null, mapping);
     } catch (error) {
       if (mapping) {
@@ -172,6 +173,7 @@ export class EventService {
     eventId: string,
     details: Partial<EventDetails>,
   ): Promise<SavedEvent> {
+    this.checkActive();
     const previous = await this.repository.get(eventId);
     if (!previous || previous.status === 'cancelled')
       throw new Error('Active event not found');
@@ -183,10 +185,14 @@ export class EventService {
       revision: previous.revision + 1,
       updatedAt: new Date(),
     };
+    this.checkActive();
     await this.repository.save(updated, previous);
     if (Platform.OS !== 'web') {
       const mapping = await this.mappings.get(eventId);
-      if (mapping) await this.updatePhoneEvent(mapping.localEventId, updated);
+      if (mapping) {
+        await this.updatePhoneEvent(mapping.localEventId, updated);
+        await this.mappings.markApplied(updated.id, `owner:${updated.revision}`);
+      }
     }
     return updated;
   }
@@ -195,6 +201,7 @@ export class EventService {
     localEventId: string,
     details: Partial<EventDetails>,
   ): Promise<SavedEvent> {
+    this.checkActive();
     const mapping = await this.mappings.findByLocalId(localEventId);
     if (mapping) {
       if (mapping.eventOwnerId !== this.userId)
@@ -223,6 +230,7 @@ export class EventService {
       updatedAt: now,
       status: 'active',
     };
+    this.checkActive();
     await this.repository.save(event, null, {
       eventId: event.id,
       eventOwnerId: this.userId,
@@ -230,12 +238,15 @@ export class EventService {
       localCalendarId: local.calendarId,
     });
     await this.updatePhoneEvent(localEventId, event);
+    await this.mappings.markApplied(event.id, `owner:${event.revision}`);
     return event;
   }
 
   async deleteEvent(eventId: string): Promise<void> {
+    this.checkActive();
     const event = await this.repository.get(eventId);
     if (!event) throw new Error('Event not found');
+    this.checkActive();
     await this.repository.save(
       {
         ...event,
@@ -249,7 +260,9 @@ export class EventService {
       const mapping = await this.mappings.get(eventId);
       if (mapping) {
         try {
+          this.checkActive();
           await Calendar.deleteEventAsync(mapping.localEventId);
+          this.checkActive();
           await this.mappings.remove(eventId);
         } catch (error) {
           throw new Error(
@@ -262,8 +275,10 @@ export class EventService {
   }
 
   async deleteEventByLocalId(localEventId: string): Promise<void> {
+    this.checkActive();
     const mapping = await this.mappings.findByLocalId(localEventId);
     if (!mapping) {
+      this.checkActive();
       await Calendar.deleteEventAsync(localEventId);
     } else if (mapping.eventOwnerId === this.userId) {
       await this.deleteEvent(mapping.eventId);

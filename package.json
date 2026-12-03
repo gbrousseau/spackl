@@ -14,6 +14,7 @@
     "build:android": "expo export --platform android",
     "build:ios": "expo export --platform ios",
     "eas:build:android:dev": "eas build --platform android --profile development",
+    "eas:build:android:preview": "eas build --platform android --profile preview",
     "eas:build:ios:dev": "eas build --platform ios --profile development",
     "firebase:deploy:rules": "firebase deploy --only firestore:rules",
     "lint": "eslint . --ext .js,.jsx,.ts,.tsx",
@@ -23,6 +24,7 @@
     "ios": "expo run:ios",
     "test": "jest",
     "test:rules": "firebase emulators:exec --only firestore --project demo-spackl \"node --test __tests__/firestore.rules.node.mjs\"",
+    "test:push-server": "npm --prefix functions test",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
     "start": "expo start --dev-client --lan"

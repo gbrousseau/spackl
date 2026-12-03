@@ -4,7 +4,7 @@ export default {
     slug: 'spackl-app',
     version: '1.0.0',
     orientation: 'portrait',
-    icon: './assets/images/icon.png',
+    icon: './assets/images/adaptive-icon.png',
     scheme: 'spackl',
     userInterfaceStyle: 'automatic',
     newArchEnabled: true,

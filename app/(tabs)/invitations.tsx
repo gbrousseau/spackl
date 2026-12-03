@@ -7,6 +7,7 @@ import { useTheme } from '@/context/ThemeContext';
 import { useAuth } from '@/context/AuthContext';
 import { InvitationService } from '@/services/InvitationService';
 import { EventInvitation } from '@/types/calendar';
+import { useSync } from '@/context/SyncContext';
 
 interface GroupedInvitations {
   pending: EventInvitation[];
@@ -19,6 +20,7 @@ export default function InvitationsScreen() {
   const router = useRouter();
   const { isDark } = useTheme();
   const { user, identityRevision } = useAuth();
+  const { revision } = useSync();
   const [invitations, setInvitations] = useState<GroupedInvitations>({
     pending: [],
     going: [],
@@ -50,7 +52,7 @@ export default function InvitationsScreen() {
     };
     load();
     return () => { active = false; };
-  }, [service, reload]));
+  }, [service, reload, revision]));
 
   const viewInvitationDetails = (invitation: EventInvitation) => {
     router.push({

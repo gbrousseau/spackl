@@ -16,6 +16,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
+import { detachPushBeforeSignOut } from '@/services/PushRegistrationService';
 
 const isExpoGo = Constants.appOwnership === 'expo';
 let googleSignInConfigured = false;
@@ -243,6 +244,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setPending(true);
     try {
       const usedGoogle = user?.providerData.some(provider => provider.providerId === 'google.com');
+      await detachPushBeforeSignOut();
       await firebaseSignOut(FIREBASE_AUTH);
       if (usedGoogle) {
         const googleSignIn = getGoogleSignInModule();

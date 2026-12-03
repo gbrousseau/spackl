@@ -94,6 +94,20 @@ describe('EventRepository', () => {
     expect(transaction.update).not.toHaveBeenCalled();
   });
 
+  it('keeps delivery document IDs and RSVP fields stable when updating saved recipient snapshots', async () => {
+    transaction.get
+      .mockResolvedValueOnce(snapshot(true, serializeEvent(event)))
+      .mockResolvedValue(snapshot(true, { status: 'going', responseUpdatedAt: Timestamp.fromDate(new Date()) }));
+    await new EventRepository('owner').save({ ...event, revision: 2, title: 'New title' }, event);
+    expect(transaction.update).toHaveBeenCalledWith(
+      expect.objectContaining({ path: `invitations/${event.id}_email%3Aguest%40example.com` }),
+      expect.objectContaining({ title: 'New title', eventStatus: 'active' }),
+    );
+    const update = transaction.update.mock.calls[0][1];
+    expect(update).not.toHaveProperty('status');
+    expect(update).not.toHaveProperty('responseUpdatedAt');
+  });
+
   it('restores timestamps on direct reads and lists from the same owner path', async () => {
     (getDoc as jest.Mock).mockResolvedValue(
       snapshot(true, serializeEvent(event)),

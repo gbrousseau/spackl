@@ -1,9 +1,8 @@
-import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, Switch, Pressable, Platform, ActivityIndicator } from 'react-native';
+import React from 'react';
+import { View, Text, StyleSheet, ScrollView, Switch, Pressable, ActivityIndicator } from 'react-native';
 import { Bell, Lock, CircleHelp as HelpCircle, LogOut, Moon, Clock, ChevronRight } from 'lucide-react-native';
 import { useTheme } from '@/context/ThemeContext';
 import { useNotifications } from '@/context/NotificationContext';
-import { useUserSettings } from '@/hooks/useUserSettings';
 import { useAuth } from '@/context/AuthContext';
 import { SharedCalendars } from '@/components/SharedCalendars';
 import { useRouter } from 'expo-router';
@@ -11,61 +10,8 @@ import { useRouter } from 'expo-router';
 export default function SettingsScreen() {
   const router = useRouter();
   const { isDark, toggleTheme } = useTheme();
-  const { isEnabled: notificationsEnabled, toggleNotifications } = useNotifications();
-  const { saveSettings, getSettings, loading } = useUserSettings();
-  const { signOut, user } = useAuth();
-  
-  const [eventReminders, setEventReminders] = useState(false);
-  const [savingSettings, setSavingSettings] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    loadSettings();
-  }, [user?.uid]);
-
-  const loadSettings = async () => {
-    try {
-      const settings = await getSettings();
-      if (settings) {
-        setEventReminders(settings.notifications?.eventReminders ?? false);
-      }
-    } catch (err) {
-      console.error('Error loading settings:', err);
-      setError('Failed to load settings');
-    }
-  };
-
-  const handleEventRemindersToggle = async () => {
-    setSavingSettings(true);
-    try {
-      const newValue = !eventReminders;
-      const success = await saveSettings({
-        notifications: {
-          enabled: notificationsEnabled,
-          eventReminders: newValue,
-          emailNotifications: false,
-          pushNotifications: true,
-        },
-      });
-
-      if (success) {
-        setEventReminders(newValue);
-      }
-    } catch (err) {
-      console.error('Error saving event reminders setting:', err);
-      setError('Failed to update event reminders');
-    } finally {
-      setSavingSettings(false);
-    }
-  };
-
-  if (loading) {
-    return (
-      <View style={[styles.loadingContainer, isDark && styles.containerDark]}>
-        <ActivityIndicator size="large" color="#0891b2" />
-      </View>
-    );
-  }
+  const { isEnabled: notificationsEnabled, toggleNotifications, available, loading, error, retry } = useNotifications();
+  const { signOut } = useAuth();
 
   return (
     <ScrollView style={[styles.container, isDark && styles.containerDark]}>
@@ -85,6 +31,9 @@ export default function SettingsScreen() {
       {error && (
         <View style={styles.errorContainer}>
           <Text style={styles.errorText}>{error}</Text>
+          <Pressable onPress={retry} accessibilityRole="button">
+            <Text style={styles.errorText}>Retry Notification Setup</Text>
+          </Pressable>
         </View>
       )}
 
@@ -112,7 +61,7 @@ export default function SettingsScreen() {
             <View style={styles.settingTextContainer}>
               <Text style={[styles.settingText, isDark && styles.textLight]}>Push Notifications</Text>
               <Text style={[styles.settingDescription, isDark && styles.textMuted]}>
-                Enable or disable all notifications
+                {available ? 'Invitation alerts for this account on this phone only.' : 'Android push setup is not enabled in this build. iOS push is not available yet.'}
               </Text>
             </View>
           </View>
@@ -121,7 +70,8 @@ export default function SettingsScreen() {
             onValueChange={toggleNotifications}
             trackColor={{ false: '#e2e8f0', true: '#0891b2' }}
             thumbColor="#ffffff"
-            disabled={Platform.OS === 'web' || savingSettings}
+            accessibilityLabel="Push Notifications"
+            disabled={!available || loading}
           />
         </View>
 
@@ -131,18 +81,19 @@ export default function SettingsScreen() {
             <View style={styles.settingTextContainer}>
               <Text style={[styles.settingText, isDark && styles.textLight]}>Event Reminders</Text>
               <Text style={[styles.settingDescription, isDark && styles.textMuted]}>
-                Get notified before events start
+                Not available in this beta yet.
               </Text>
             </View>
           </View>
           <Switch
-            value={eventReminders}
-            onValueChange={handleEventRemindersToggle}
+            value={false}
+            accessibilityLabel="Event Reminders"
             trackColor={{ false: '#e2e8f0', true: '#0891b2' }}
             thumbColor="#ffffff"
-            disabled={!notificationsEnabled || Platform.OS === 'web' || savingSettings}
+            disabled
           />
         </View>
+        {loading && <ActivityIndicator accessibilityLabel="Loading notification settings" color="#0891b2" />}
       </View>
 
       <SharedCalendars />

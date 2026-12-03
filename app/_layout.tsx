@@ -13,6 +13,8 @@ import { AuthProvider } from '@/context/AuthContext';
 import { useAuth } from '@/context/AuthContext';
 import { usePathname } from 'expo-router';
 import { getRedirectTarget } from '@/lib/routeRedirect';
+import { SyncProvider, useSync } from '@/context/SyncContext';
+import { NotificationLinkHandler } from '@/components/NotificationLinkHandler';
 
 type RootErrorBoundaryState = {
   hasError: boolean;
@@ -97,6 +99,7 @@ function RootLayoutNav() {
   const router = useRouter();
   const pathname = usePathname();
   const { user, initializing, error, clearError } = useAuth();
+  const sync = useSync();
   const firstSegment = segments[0];
 
   useEffect(() => {
@@ -133,6 +136,14 @@ function RootLayoutNav() {
           </Pressable>
         </View>
       )}
+      {user && sync.error && (
+        <View accessibilityRole="alert" style={{ backgroundColor: '#fef2f2', padding: 16 }}>
+          <Text style={{ color: '#991b1b' }}>Calendar sync pending: {sync.error}</Text>
+          <Pressable disabled={sync.syncing} onPress={() => { void sync.syncNow(); }} accessibilityRole="button">
+            <Text style={{ color: '#991b1b', marginTop: 8 }}>Retry Calendar Sync</Text>
+          </Pressable>
+        </View>
+      )}
       {initializing && (
         <View style={[RNStyleSheet.absoluteFill, errorStyles.container]}>
           <ActivityIndicator size="large" color="#0891b2" />
@@ -140,6 +151,7 @@ function RootLayoutNav() {
         </View>
       )}
       <StatusBar style="auto" />
+      <NotificationLinkHandler />
     </>
   );
 }
@@ -166,7 +178,9 @@ export default function RootLayout() {
             <CalendarProvider>
               <GroupProvider>
                 <RootErrorBoundary>
-                  <RootLayoutNav />
+                  <SyncProvider>
+                    <RootLayoutNav />
+                  </SyncProvider>
                 </RootErrorBoundary>
               </GroupProvider>
             </CalendarProvider>

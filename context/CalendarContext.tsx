@@ -3,6 +3,7 @@ import * as Calendar from 'expo-calendar/legacy';
 import { Platform } from 'react-native';
 import { format, startOfMonth, endOfMonth } from 'date-fns';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { ensureCalendarPermission } from '@/services/CalendarPermissionService';
 
 interface CalendarEvent {
   id: string;
@@ -94,7 +95,7 @@ export function CalendarProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const { status } = await Calendar.requestCalendarPermissionsAsync();
+      const { status } = await ensureCalendarPermission();
       if (status !== 'granted') {
         throw new Error('Calendar permission was denied');
       }
@@ -126,7 +127,12 @@ export function CalendarProvider({ children }: { children: React.ReactNode }) {
               email: event.organizerEmail,
               name: event.organizerEmail.split('@')[0]
             } : undefined,
-            attendees: (event as any).attendees?.map((attendee: any) => ({
+            attendees: (event as { attendees?: Array<{
+              email?: string;
+              name?: string;
+              status?: string;
+              role?: string;
+            }> }).attendees?.map((attendee) => ({
               email: attendee.email,
               name: attendee.name,
               status: attendee.status,

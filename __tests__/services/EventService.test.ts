@@ -134,12 +134,33 @@ describe('EventService canonical storage', () => {
     expect(Calendar.createEventAsync).not.toHaveBeenCalled();
   });
 
+  it('stores a deduplicated attendee snapshot and counts the limit by unique delivery identity', async () => {
+    const attendees = Array.from({ length: 101 }, () => ({ name: 'Guest', email: ' Guest@Example.com ' }));
+    await new EventService('owner').saveEvent({ ...details, attendees });
+    expect(repository.save).toHaveBeenCalledWith(
+      expect.objectContaining({ attendees: [{ name: 'Guest', email: 'guest@example.com' }] }),
+      null, mapping,
+    );
+    expect(attendees[0].email).toBe(' Guest@Example.com ');
+  });
+
   it('rolls back a newly created phone event when the atomic cloud save fails', async () => {
     repository.save.mockRejectedValueOnce(new Error('offline'));
     await expect(new EventService('owner').saveEvent(details)).rejects.toThrow(
       'offline',
     );
     expect(Calendar.deleteEventAsync).toHaveBeenCalledWith('phone-event');
+  });
+
+  it('does not apply the previous account native update when the session changes after the cloud commit', async () => {
+    let active = true;
+    repository.save.mockImplementationOnce(async () => { active = false; });
+    const service = new EventService('owner', undefined, () => {
+      if (!active) throw new Error('Your account changed');
+    });
+    await expect(service.updateEvent(saved.id, { title: 'Updated' })).rejects.toThrow('phone calendar could not be updated');
+    expect(repository.save).toHaveBeenCalled();
+    expect(Calendar.updateEventAsync).not.toHaveBeenCalled();
   });
 
   it('resolves a phone event through its mapping before updating the canonical event', async () => {

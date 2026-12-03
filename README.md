@@ -130,6 +130,10 @@ The current app uses schema version 2:
 | `invitations/{eventId}_{encodedRecipientKey}` | One invitation per event and delivery identity |
 | `users/{uid}/groups/{groupId}` | Private groups with persisted member contact snapshots |
 | `users/{uid}/devices/{installationId}/eventMappings/{eventId}` | This installation's native event/calendar IDs |
+| `users/{uid}/sharing/settings` | Owner-private selected native calendar IDs |
+| `sharingGrants/{ownerUid}_{recipientUid}` | Explicit owner-to-recipient availability permission |
+| `availability/{ownerUid}` | Published time window and server publication timestamp |
+| `availability/{ownerUid}/blocks/{blockId}` | Busy start/end timestamps and publication timestamp only |
 
 Events store an owner UID, revision, timestamps, organizer, details and attendees.
 Dates are Firestore Timestamps in storage and JavaScript Dates in service results.
@@ -138,7 +142,9 @@ writes and newly created organizer mappings commit together in a transaction.
 Concurrent stale event edits fail explicitly rather than overwriting a newer revision.
 
 Invitations contain the details of the specific invited event, not access to the
-organizer's other events. Delivery uses a matched UID when available, otherwise
+organizer's other events. Invitation detail routes preserve literal percent escapes
+in document IDs by reading raw navigation params, avoiding a second URL decode
+before the Firestore lookup. Delivery uses a matched UID when available, otherwise
 an email address, otherwise an explicit international phone number (`+country
 code`); local-only numbers are not assigned an assumed country. Reading an
 email/phone invitation requires the corresponding verified Firebase Auth claim.
@@ -146,26 +152,40 @@ Step 3 adds email verification and opt-in exact-email discovery (see below).
 An unverified email/password account can create events and groups,
 but cannot receive invitations addressed only to its email.
 
+Opening a linked event from Spackl's calendar shows its creator as a read-only
+Organizer under Participants. Recipient devices resolve this from their own
+invitation and local mapping, not by reading the organizer's private event.
+The organizer is not added to the invitee list or sent a new invitation.
+
+The Invitations tab shows a live count of active invitations awaiting a response,
+including on app startup. Opening an invitation does not clear it; responding or
+organizer cancellation does. The count excludes responded invitations, deduplicates
+verified delivery identities, and is cleared on account changes. A failed count
+shows an explicit notice and retry rather than implying there are no invitations.
+This is an in-app indicator, not an operating-system push notification or unread tracking.
+
 There are at most 100 invitees per event, allowing one atomic write. Repeated
 addresses produce one invitation. Organizer edits preserve RSVP fields; removing
 an attendee or deleting an event marks the invitation cancelled. Deleted events
 remain as cancellation tombstones for future synchronization. A normal repeated
 invitation acceptance updates its device mapping instead of creating another
 native event. Calendar failures after a cloud change are reported as partial
-success and can be retried; this is not yet a durable offline synchronization
-queue or automatic propagation of organizer changes to other phones.
+success and can be retried. Step 5 adds durable foreground reconciliation of
+events already linked to this phone; creating an invitation's first phone event
+still requires an explicit response and retry if that initial creation fails.
+Unsaved organizer edits are not queued offline.
 
 Group members reload from their stored snapshots. Contact IDs remain local
 address-book IDs; discovered account UIDs are separate. Group changes no longer
-silently rewrite old event recipients; group invitation selection is Step 6.
-The unused, conflicting calendar-sync writer was removed; reliable foreground
-synchronization is Step 5, not an enabled feature of this phase.
+silently rewrite old event recipients; see Step 6 for group invitation selection.
+The unused, conflicting calendar-sync writer was removed; its replacement is
+the foreground synchronization described in Step 5 below.
 
 As agreed for development, legacy test records are left in place, not migrated
 or deleted. Old top-level event arrays and invitation arrays are not read by
-the new app. Unversioned groups are ignored. Both legacy sharing interfaces
-are disabled, and the new rules deny old sharing paths. No availability data
-is published until the busy/free-only replacement is implemented in Step 4.
+the new app. Unversioned groups are ignored. The old sharing paths remain denied.
+Step 4's first busy/free publication and all grants require explicit actions.
+Subsequent publications can be enabled per phone in Step 5.
 Existing rules must be replaced for these authorization changes to take effect:
 
 ```bash
@@ -181,7 +201,7 @@ Additional validation:
 ```bash
 npm run typecheck
 npm test -- --runInBand
-npm run test:rules
+npm run test:rules # Requires JDK 21 or newer.
 ```
 
 The rules tests use only the `demo-spackl` Firestore emulator on localhost port
@@ -207,7 +227,8 @@ After deploying the rules, test with new disposable records on Android:
   device contacts or existing event invitations. A contact profile's Add to Group
   action remains available as another way to assign membership.
 - Switch accounts and confirm group state from the previous account is cleared.
-- Contacts and Settings must explain that calendar sharing is temporarily disabled.
+- Contacts and Settings must open Manage Calendar Sharing and explain that event
+  details stay private and automatic publication is off by default.
 
 ### Step 3: verified email and opt-in contact discovery
 
@@ -223,12 +244,31 @@ After deploying the rules, test with new disposable records on Android:
 - Contacts > Find Spackl contacts asks permission before looking up the device
   contacts' emails in Firebase. Names, phone numbers, and calendar data are not
   uploaded. All available email fields are checked; matched contacts show On Spackl.
+  Completed lookups open the Spackl filter and clear the previous search so matches
+  are immediately visible. Use All contacts to return to the device list. Search
+  checks all email fields; tap a contact to open their profile, groups and shared
+  availability (viewing still requires a sharing grant). Contacts and sharing
+  controls scroll together rather than shrinking the list beneath fixed panels.
+  For zero matches, the screen shows how many contacts have emails and explains
+  that the other account must enable discovery and its verified email must be
+  saved on this device. My Discovery Settings opens this user's own opt-in controls.
   Ambiguous multi-account contacts are marked rather than choosing an arbitrary UID.
   Newly selected matched invitees use the account UID; existing UID invitees retain
   that identity when edited.
-- Matching uses fresh server reads, not cached directory entries. Use Find Spackl
-  contacts again after discovery settings change or after refreshing device contacts.
-  Turning discovery off does not cancel existing invitations.
+- Find Spackl contacts uses fresh server reads and saves the confirmed results in
+  account-scoped local storage on that phone. Reloading the app or refreshing device
+  contacts restores those matches without another Firebase lookup. Only normalized
+  checked emails and matching account IDs are cached, not contact names, phone
+  numbers, images or calendar data. Device contact details are still loaded locally.
+  Changed or newly added emails must be checked again before that contact can bind
+  to an account; ambiguous multi-account results remain unbound. Switching accounts
+  never exposes another account's matches. Storage errors are visible and native
+  contacts remain available if a saved cache cannot be restored.
+- Saved matches are previous discovery results, not live account status or calendar
+  authorization. Use Find Spackl contacts again after discovery/account changes or
+  when adding/changing contact emails. No automatic contact-email uploads are added.
+  Turning discovery off does not cancel existing invitations, and availability
+  continues to require current server-authorized sharing grants.
 - SMS verification and phone matching are deferred. Exact email lookup is not
   rate-limited by these rules: verified users can guess addresses, so this is suitable
   only for a controlled beta until server-side abuse protection/App Check is added.
@@ -245,8 +285,418 @@ On two disposable accounts:
 3. Disable discovery, repeat matching, and confirm the badge disappears.
 4. Send an invitation to the verified recipient, accept it, and confirm it appears
    once in the recipient's native calendar. Reopen/edit it on the organizer's phone
-   and confirm the recipient's UID is not replaced. Automatic phone propagation
-   of organizer changes remains Step 5.
+   and confirm the recipient's UID is not replaced. Test automatic propagation
+   of organizer changes using the Step 5 checklist.
+
+### Step 4: selected-calendar busy/free sharing
+
+Open **Contacts or Settings > Manage Calendar Sharing** on a verified account.
+Choose device calendars, then **Publish / Refresh Availability**. Publishing
+replaces the previous snapshot atomically, covering local midnight today through
+90 days later. Changing selections has no effect until another publication.
+Overlapping and adjacent events merge into busy intervals, clipped to that window.
+Events reported as free or canceled are excluded; all-day events block local days.
+Recurrences use the instances returned by the native calendar API.
+
+Only interval start/end and a server publication timestamp enter the shared block
+documents. No titles, locations, notes, attendees, event IDs, or native calendar IDs
+are exposed. Selected native calendar IDs stay under the owner's private settings.
+There is no grant by default: explicitly share with a matched Spackl contact, and
+use **Revoke** to remove access. Old grants remain revocable even when the contact
+is no longer in the address book or is no longer discoverable.
+
+Recipients open incoming availability links in Contacts/Settings, or **View Shared
+Availability** on a matched profile. The view shows one day at a time in the viewer's
+time zone. Outside the published window, missing data, and publications over 24
+hours old are **unknown**, never free. Reads require a server connection; a live
+grant listener clears displayed data after revocation or loss of server-verified
+authorization. Already seen/copied data cannot be retracted from another person.
+No busy blocks are imported as detailed events into a recipient's native calendar.
+
+Manual publication and refresh remain available. Step 5 adds optional automatic
+publication and foreground refresh without expanding anyone's sharing permissions.
+Each publication is limited to 450 writes including obsolete-block deletion and
+settings; exceeding that bound fails visibly without replacing the old snapshot.
+Publications are per account, so publishing from another phone replaces that
+account's snapshot with that phone's selected calendars.
+
+After deploying the rules, test with two verified disposable accounts:
+
+1. Create overlapping, all-day, and free events with distinctive private titles.
+   Select only their calendar and publish; events on unselected calendars must
+   not affect the shared schedule.
+2. Confirm the second account cannot view availability before receiving a grant.
+   Grant it access and confirm only Busy/Free times appear, with no private text.
+3. Edit/delete an event, publish again, then refresh the recipient view. Confirm
+   changed intervals and no duplicates. Restart and check selections/grants persist.
+4. Leave the recipient's view open and revoke its grant. Its intervals must clear;
+   reopening or offline access must not restore them.
+5. Check days outside the window and stale snapshots: neither may claim free time.
+
+### Step 5: foreground synchronization and durable retry
+
+In **Manage Calendar Sharing**, publish a selection on this phone, then enable
+**Automatic availability updates**. The switch is off by default and is saved
+locally per account and installation. Existing cloud selections alone do not
+enable it: publish again on this phone before first enabling the switch.
+Only this phone's last successfully confirmed publication selection is used;
+changing checkboxes without publishing cannot silently expand the shared data.
+Disabling the switch stops future automatic publications, but does not delete
+the last publication or revoke existing grants. Another phone can still replace
+the same account's shared snapshot.
+
+Sync runs on sign-in/session restoration, return to the foreground, after
+successful in-app event/RSVP changes, and every five minutes while open. It never
+requests new calendar permission in the background or automatically accepts an
+invitation. Already linked organizer events and accepted/interested invitations
+are refreshed from server data; cancellations and declined invitations remove
+their linked native events. Unchanged applied revisions are skipped, preserving
+native-only edits until the organizer changes the cloud event. The first sync of
+older mappings restores their current cloud details. New/unmapped invitations
+must still be added through an explicit response; no new native events are
+created by automatic sync. Missing or unverifiable source records cause a visible
+error, not speculative deletion.
+
+Sharing settings show the number of calendars saved for automatic updates on this
+phone. The switch cannot be enabled until this phone has a published selection.
+An existing cloud publication or checked calendar is not proof of that local
+setup: if the saved count is zero, confirm **Publish / Refresh Availability** on
+this phone, then enable the switch. Calendar selections from another phone are
+never adopted silently.
+
+Calendar mutations and publications are serialized. Pending reconciliation is
+marked in account-scoped local storage before a pass and cleared only after
+success; every restart rebuilds work from fresh server records instead of
+replaying private or obsolete payloads. Failed passes retry after 5, 10, 20, 40,
+then 60 seconds while foregrounded. An outstanding network write is not
+duplicated; after 30 seconds a waiting message explains that work remains pending.
+The global **Retry Calendar Sync** and sharing screen's **Sync Now** remain
+available. Sync errors never turn an unreadable calendar into a free schedule.
+There is no operating-system background job or push-triggered sync yet.
+
+Open shared availability watches server publication changes and grant revocation,
+and reloads when the app returns to the foreground. Cached authorization cannot
+restore access. Missing/revoked permission is a normal blocked-access state:
+busy/free blocks are cleared and an access notice is shown, rather than a raw
+Firebase permission error. Late reads, errors and cached grant snapshots cannot
+replace a confirmed revocation or restore its intervals. Network and invalid-data
+failures still produce explicit errors, never an apparently free schedule.
+Contacts/Settings and the calendar/invitation screens refresh
+after foreground sync. Busy blocks remain in the app, not in native calendars.
+Calendar reads and publications check existing calendar permission first. Already
+granted access is reused without reopening Android's permission activity, avoiding
+a foreground-sync/calendar-refresh loop. Missing access still prompts during
+explicit calendar loading/publication and reports denial; automatic sync retains
+its permission check and does not request access.
+No Firestore rule/schema changes are required beyond the deployed Step 4 rules.
+
+Use two verified disposable accounts on phones to check:
+
+1. Publish a selected calendar, leave the switch off, edit its native event, and
+   reopen Spackl. Confirm the shared publication is unchanged. Enable automatic
+   updates, reopen, and confirm only the previously published selection updates.
+2. Leave the recipient's availability screen open. Change and republish on the
+   owner phone; the recipient must update without pressing Refresh. Revoke access
+   while the recipient is backgrounded and reopen: no intervals may reappear.
+3. Accept an invitation once. Edit its title/time/location on the organizer's
+   phone, then reopen the recipient app. Confirm that the same native event updates.
+   Cancel it and reopen; it must disappear without duplicate events or an RSVP reset.
+4. Disconnect networking during sync. Confirm an error/waiting message, then restore
+   connectivity; pending work should finish. Repeat with an app restart. Revoke native
+   calendar permission and confirm an error rather than an empty/free publication.
+5. Switch accounts and restart. Automatic selections/status must not carry across
+   accounts. A second phone must opt in independently; unsaved checkbox changes and
+   unmatched/ungranted contacts must not become shared automatically.
+
+### Step 6: group invitation selection and review
+
+In the event editor, choose **Participants > Add**, then **Contacts** or **Groups**.
+Email-only contacts are supported. Selecting a group copies its current member
+names and delivery addresses into the event draft; it does not send anything yet.
+The same group can be added again to explicitly add its current members, but this
+never automatically removes previously selected recipients.
+Group additions merge with the latest draft even when presses are queued before
+a re-render; re-adding unchanged members leaves other groups' recipients intact.
+
+Overlapping selections are deduplicated using the same delivery key as storage:
+matched UID first, otherwise normalized email, otherwise international phone.
+Names alone or different unlinked addresses do not establish that two recipients
+are the same person. A saved group contact ID is used to recover a local matched
+UID only when its saved email also matches, avoiding recycled/cross-phone ID
+confusion. Invalid members, empty groups, and selections exceeding 100 unique
+recipients produce an explicit error without partially adding the group.
+
+Remove unwanted recipients from Participants. **Review Invitations** shows the
+final delivery list and any existing invitations that will be cancelled.
+**Back to Editing** lets you revise it; only **Confirm & Save** commits the event
+and invitations. Save failures remain visible in the review for explicit retry.
+Events without current or removed invitees retain their direct-save workflow.
+
+Events store recipient snapshots, not live group references. Renaming, editing or
+deleting a group never expands or cancels an already selected or saved event's
+invitations. Reopening an event restores its own saved invitees without re-matching
+or re-expanding groups. Organizer edits keep deterministic invitation IDs and
+recipient RSVP fields; removing invitees cancels their invitations as before.
+No new schema, Firestore rules, indexes, native dependencies, or push delivery
+were added. The old notification placeholder that only logged private recipient
+and event details was removed; actual push delivery remains Step 7.
+
+Device checks:
+
+1. Add an individual and two groups containing that same contact. Review should
+   show that delivery identity once; nothing is sent before confirmation.
+2. Confirm and check the recipient gets one invitation and one accepted phone
+   event. Edit the organizer event and confirm the RSVP and phone event survive.
+3. Change or delete a source group, then reopen the event: its saved recipients
+   must remain unchanged, with no unsolicited invitations or cancellations.
+4. Explicitly remove a recipient from the event, review the cancellation, and
+   confirm: their invitation should be cancelled and their linked event removed
+   on the next foreground sync.
+
+### Step 7: Android invitation push foundation
+
+The Android implementation uses **direct FCM and Firebase Cloud Functions**, not
+Expo's push relay. It is intentionally disabled unless
+`EXPO_PUBLIC_ANDROID_PUSH_ENABLED=true` is included in the app build. No Functions,
+rules or credentials are deployed by installing dependencies or running tests.
+The existing invitation badge and foreground sync work independently of push.
+
+Private test deployment (December 2, 2026): Firestore rules and both Node 22
+Functions (`setPushDevice`, `invitationPush`) are deployed to `spacklapp` in
+`us-central1`. Both Functions report ACTIVE; the live registration endpoint rejects
+signed-out requests. The FCM API is enabled and Android configuration matches the
+project/package. The local development rollout flag is enabled; the example
+environment remains disabled by default. These checks do not prove phone delivery.
+FCM device tests, TTL cleanup setup and App Check/native attestation remain pending
+before an external beta.
+
+- Push requires explicit opt-in for each account on each installation, plus Android
+  notification permission. Old global/cloud preferences never enable another phone.
+  Settings shows registration failures and a retry action rather than silently
+  reporting success. Event reminders are explicitly unavailable in this beta;
+  the old disconnected reminder preference is no longer presented as working.
+- The authenticated `setPushDevice` callable stores Android tokens in server-only
+  `pushDevices` documents, keyed by token hash. Rebinding the same token replaces
+  its account destination. Registration refreshes on foreground and token rotation;
+  inactive registrations expire after 30 days. Open the app to renew them.
+- Sign-out revokes the phone's registration **before** Firebase sign-out. If push
+  was registered and server cleanup fails/offline, sign-out stays blocked with an
+  explicit error until cleanup can succeed. The account's local opt-in is retained
+  for its next sign-in; another account starts opted out.
+- `invitationPush` sends generic new/change/cancellation alerts. No event names,
+  dates, locations, notes, organizer names or emails appear in notification content.
+  Payloads contain the invitation ID, destination UID and a stable notification tag
+  as routing/deduplication hints.
+  The ID may itself contain a recipient address; data is not displayed on the lock
+  screen, but must still be treated as private. Never log tokens or payloads.
+- Taps wait for auth restoration, reject another account's payload, and fetch the
+  invitation from the server under current Firestore rules before navigating.
+  They preserve literal percent escapes in canonical IDs. Offline or denied reads
+  cannot open cached private details through the notification handler. Push never
+  accepts an invitation or writes to a native calendar.
+- Server delivery checks current versions/registration ownership, verified Auth
+  identities, opt-out and expiry. RSVP-only writes and declined invitations do not
+  generate alerts. Receipts and retry leases suppress completed trigger duplicates;
+  transient FCM failures retry and permanently invalid tokens are removed.
+  FCM send and receipt writes cannot be atomic: a crash between them can resend.
+  Stable Android notification tags replace repeated alerts for the same invitation.
+- Beta delivery caps are 100 sends per organizer/minute and 30 per recipient/minute,
+  counted per destination device and attempt, including retries. Registration calls
+  are limited to 60/account/minute.
+  Throttled alerts are recorded and logged without private data; invitations remain
+  available in-app. Push is best effort, not the source of truth. A one-hour FCM
+  lifetime limits stale offline alerts.
+
+Local validation:
+
+```bash
+npm ci --prefix functions
+npm --prefix functions run check
+npm run test:push-server
+npm run test:rules
+npm run typecheck
+```
+
+Functions target Node 22. Use that runtime for deployment-equivalent validation.
+The sender's local tests use fake Auth/Firestore/FCM adapters; they do not prove
+delivery through Google's live infrastructure.
+
+**Separate approval/setup is required before live testing:**
+
+1. Confirm the Firebase project, Blaze billing, budget alerts and FCM API access.
+   Verify the Android package's Firebase native configuration without committing
+   service-account keys. Cloud Functions uses managed credentials, not an uploaded
+   private key in app code.
+2. Deploy the reviewed Firestore rules and the `push` Functions codebase to that
+   project. Configure Firestore TTL on `expiresAt` for `pushDevices`,
+   `pushDeliveries` and `pushLimits` to clean up expired server records.
+   The sender ignores expired devices even before TTL deletion.
+3. Keep the rollout flag false until the backend is available; then enable it in
+   a configured Android development/preview build. Do not assume Expo Go, a config
+   file, or an installed notification module proves native FCM is operational.
+4. On B, opt in in Settings. From A, invite B, edit the event, and cancel it.
+   Test foreground, background and a normally closed app; verify generic lock-screen
+   content, one current tray entry, correct tap destination and preserved RSVP.
+   Android **Force stop** can prevent FCM until the app is manually reopened.
+5. Test denied/revoked OS permission, token refresh, opt-out, failed offline
+   sign-out, successful sign-out, account switching, duplicate triggers and offline
+   recovery. No new alerts should be delivered after server revocation, though an
+   already queued FCM message or tray entry can remain; its tap must reject a
+   different signed-in account. Test cold launch in a preview APK without Metro.
+
+This is not a declaration of beta readiness. Live delivery and cold-start routing
+remain unverified until the above device tests pass. Callable App Check enforcement
+and native attestation are **not configured yet** and are required before an external
+beta; rate caps alone are not complete abuse protection. Account deletion/data
+cleanup, release/privacy review and the existing Google OAuth issue remain separate
+launch gates. iOS APNs/FCM transport and native validation are not implemented here.
+
+### Android APK builds and Firebase App Distribution
+
+Use the **preview** EAS profile for a standalone Android APK, not the development
+client or `npm run build:android` (which only exports JavaScript/assets). Preview
+uses the remote `preview` environment, managed Android signing credentials and
+automatically incremented Android version codes. EAS builds the APK; **Firebase
+App Distribution** delivers that downloaded APK to selected testers. A Firebase
+App Distribution Gradle plugin or Google Play submission is not required.
+
+The Android package is `com.hammer.spacklapp`, registered in Firebase project
+`spacklapp`. The App Distribution API and this app's release-list access have been
+checked. This verifies access, not a successful APK build or tester release.
+
+**Build setup**
+
+1. Review the local `.env`: it must contain only public client configuration,
+   never service-account credentials or signing passwords. Push it to this Expo
+   project's preview environment when configuration changes:
+
+   ```bash
+   npx eas-cli env:push preview --path .env
+   ```
+
+   `.env` is ignored and is not automatically sent to the cloud build. Keep the
+   six required `EXPO_PUBLIC_FIREBASE_*` configuration values consistent with
+   `spacklapp`; include the public OAuth client configuration used by the app.
+   Enable `EXPO_PUBLIC_ANDROID_PUSH_ENABLED=true` for private testing only after
+   the backend deployment; complete the APK device checks before inviting external
+   testers. All `EXPO_PUBLIC_*` values are readable from the installed app; none
+   are secrets.
+2. Set up Android signing in your local terminal:
+
+   ```bash
+   npx eas-cli credentials:configure-build --platform android --profile preview
+   ```
+
+   If no release keystore exists, let EAS generate one; reuse it for subsequent
+   preview builds. Preserve secure access to it and never commit keystores,
+   `credentials.json` or passwords. EAS injects release signing on its build
+   worker. A raw local Gradle release is unsigned without separate signing setup;
+   it no longer silently uses the public development keystore.
+3. Start the cloud build:
+
+   ```bash
+   npm run eas:build:android:preview
+   ```
+
+   Download the resulting **APK**, not an AAB, and save it locally as
+   `spackl-preview.apk`. Do not commit the binary.
+
+The native Android project is tracked, so EAS uses it rather than automatically
+regenerating it from `app.config.js`. Keep native resources/configuration in sync
+when changing Expo configuration. The selected adaptive icon has been generated
+into Android's launcher resources. Do not run `npm run prebuild` casually: that
+script uses `--clean` and replaces native projects.
+
+**Signing and installation safety**
+
+A newly generated release key differs from the current development install's
+certificate. Android will reject an in-place update with a different signature.
+Do **not** automatically uninstall the existing app: that can lose local settings,
+push consent and native-calendar reconciliation mappings. First test on a spare
+device/emulator without an existing Spackl install, using disposable accounts and
+a dedicated test calendar. Plan any existing-phone migration separately.
+Adding the release certificate to Firebase/Google OAuth configuration and fixing
+the existing Google sign-in error remain necessary before claiming Google login
+works. Email/password testing does not verify Google login.
+
+**Upload, then invite testers**
+
+First verify cold launch without Metro, login, permissions, availability privacy,
+invitation acceptance without duplicate native events, and push delivery/taps
+using this actual APK. Complete the external-beta gates above before inviting
+other people; a successful build does not provide App Check or restrict backend
+access to invited testers.
+
+In the Firebase console, open `spacklapp` > **App Distribution**, select the Android
+app and click **Get started** if prompted. Create a tester group with alias
+`android-alpha` and add only the intended testers. Then either upload the APK in
+that console or run:
+
+```bash
+npx firebase appdistribution:distribute ./spackl-preview.apk \
+  --project spacklapp \
+  --app YOUR_FIREBASE_ANDROID_APP_ID \
+  --groups android-alpha \
+  --release-notes "Private Android alpha: calendar sharing and invitations."
+```
+
+Replace `YOUR_FIREBASE_ANDROID_APP_ID` with the Android App ID from Firebase
+**Project settings > General > Your apps**, matching
+`client_info.mobilesdk_app_id` for this package in `google-services.json`. It is
+not the project ID, package name or Expo project ID. The command uploads the
+release and notifies the selected group; do not run it before release approval.
+Testers accept the invitation and install through Firebase's instructions.
+Keep reusing the same signing key and incremented version codes for updates.
+
+### Two-account device test run
+
+Use **A = owner on the physical phone** and **B = recipient on a second phone or
+Android emulator**. Sign in to different verified disposable Firebase accounts.
+Enter credentials only in the app. Keep Metro running; with two devices attached,
+every ADB command must include its device serial:
+
+```bash
+adb devices -l
+adb -s PHONE_SERIAL reverse tcp:8081 tcp:8081
+adb -s emulator-5554 reverse tcp:8081 tcp:8081
+```
+
+Replace `PHONE_SERIAL` and the emulator serial with the values reported by ADB.
+Open the installed development client on both devices using the localhost server.
+Do not overwrite an existing development installation with a phone-only ARM APK:
+the emulator needs a compatible native build. An already installed compatible
+development client can load the current JavaScript without rebuilding.
+
+An emulator without a Google calendar account may have no writable calendar.
+Before testing acceptance, provide a dedicated local **Spackl Beta Test** calendar
+on that emulator, or configure a disposable native calendar account. Firebase
+email/password sign-in alone does not create an Android calendar. Provisioning a
+local calendar does not publish it or authorize anyone to read availability.
+
+On both accounts, select **Check Verification**, enable contact discovery if off,
+and add the other test account's exact verified email to a native test contact.
+Refresh the app's contacts and use **Find Spackl contacts**. Both test contacts
+must show **On Spackl**. Use only disposable events; never edit or delete real
+events for these checks. Match the same instants across devices even if their
+displayed time zones differ.
+
+| Check | Actions | Required observation |
+| --- | --- | --- |
+| No grant | A creates a future one-hour event without invitees, publishes only its calendar with automatic updates off, and ensures B has no grant. B opens A's matched profile and View Shared Availability. | Access is unavailable; no Busy/Free intervals appear, even though A has published data. |
+| Private sharing | A explicitly shares with B. B reopens availability. Use a distinctive test title, location, and notes on A. | The test interval is Busy. No title, location, notes, attendees, or native IDs appear. |
+| Opt-in and foreground sync | While automatic updates are off, A moves the test event and reopens the app. Then A enables automatic updates and reopens again; B keeps its availability view open. | The first reopening does not republish. After opt-in, the busy interval moves without B pressing Refresh. |
+| Unsaved selection | A changes a calendar checkbox without publishing, then reopens the app. | Automatic updates still use the last confirmed selection, not the unsaved checkbox change. |
+| Invitation and deduplication | A adds B to the test event. B opens Invitations, selects Going, then repeats Going and restarts. | Exactly one matching native event exists on B. The emulator's local test calendar is usable. |
+| Organizer edit/cancellation | A changes the invited event's title, time, and location. B reopens. A then deletes that disposable event and B reopens again. | The same native event updates, then disappears after cancellation. RSVP is not reset and no duplicate is created. |
+| Live/background revocation | A revokes B while B's availability is open. Repeat after regranting, with B backgrounded before revocation. | The open view clears. Reopening, refreshing, or going offline cannot restore revoked intervals. |
+| Offline/restart recovery | With a disposable grant restored, disconnect A's network during a change/sync, restore it, and repeat with an app restart. Keep USB forwarding distinct from internet connectivity. | Pending/waiting errors are visible; fresh data eventually arrives after reconnect. No empty/free publication or duplicate invitation event replaces failed work. |
+| Account isolation | Restart both apps, then switch accounts on a device. | The signed-in account's settings persist; the other account's automatic selections and status do not carry over. |
+
+Record **pass, fail, or not run** for each check and fix failures before beta.
+Automated service/rules tests and a successful app launch do not count as passing
+these device observations. Do not remove test contacts, calendars, events, or
+grants until the run is complete; cleanup should target only the disposable
+fixtures created for the run.
 
 ## Troubleshooting
 
@@ -259,6 +709,17 @@ On two disposable accounts:
     com.hammer.spacklapp
   ```
   Reopen the event after reconnecting. Do not save an unexpectedly blank form over an existing event. JavaScript-only changes do not require a native rebuild.
+- If an Android emulator shows Firebase `auth/network-request-failed`, check
+  its clock and DNS separately from Metro/USB forwarding. A connected development
+  client or Android's validated-network indicator does not prove Firebase is reachable.
+  `adb -s emulator-5554 shell ping -c 1 -W 3 identitytoolkit.googleapis.com`
+  reporting `unknown host` identifies a DNS failure; an ICMP timeout alone does not.
+  If the host reaches Firebase over HTTPS but the emulator cannot resolve it,
+  restart only that emulator with explicit DNS servers permitted by your network,
+  for example `emulator -avd YOUR_AVD -dns-server 8.8.8.8,8.8.4.4`.
+  Restore its USB forwarding afterward, then use **Check Verification** to confirm
+  an actual Firebase request succeeds. Do not wipe app data or redeploy rules
+  to address a DNS failure.
 - If contact loading reports that `getContactsAsync` imported from `expo-contacts` is deprecated, reload the current JavaScript bundle. Existing contact flows use `expo-contacts/legacy`, matching their API; the SDK's root export throws instead of running this legacy method. Tests reject accidental use of the root legacy method.
 - If Android compilation reports Kotlin metadata incompatibility in the React Native or Expo Gradle plugins, use the Gradle wrapper version expected by the installed React Native tooling. The current wrapper is pinned to 9.3.1; upgrading Gradle independently to 9.7.1 introduces Kotlin libraries the plugin compiler cannot read. Do not bypass this with metadata-check suppression flags.
 - If Expo cannot find a USB device even though `adb devices -l` lists it, use the device name shown by Expo with `npm run android -- --device <device-name>`, or omit `--device` when only one device is connected.

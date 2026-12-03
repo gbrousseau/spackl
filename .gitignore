@@ -9,6 +9,11 @@ web-build/
 # native
 *.orig.*
 *.jks
+*.keystore
+!android/app/debug.keystore
+/credentials.json
+/*.apk
+/*.aab
 *.p8
 *.p12
 *.key

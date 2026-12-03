@@ -6,10 +6,65 @@ service cloud.firestore {
       return request.auth != null && request.auth.uid == userId;
     }
 
+    match /pushDevices/{tokenHash} {
+      allow read, write: if false;
+    }
+    match /pushDeliveries/{deliveryId} {
+      allow read, write: if false;
+    }
+    match /pushLimits/{limitId} {
+      allow read, write: if false;
+    }
+
     function verifiedEmail() {
       return request.auth != null
         && request.auth.token.get('email_verified', false)
         && request.auth.token.get('email', '') != '';
+    }
+
+    function canViewAvailability(ownerId) {
+      return owns(ownerId) || (verifiedEmail()
+        && exists(/databases/$(database)/documents/sharingGrants/$(ownerId + '_' + request.auth.uid))
+        && get(/databases/$(database)/documents/sharingGrants/$(ownerId + '_' + request.auth.uid)).data.ownerId == ownerId
+        && get(/databases/$(database)/documents/sharingGrants/$(ownerId + '_' + request.auth.uid)).data.recipientUid == request.auth.uid);
+    }
+
+    match /sharingGrants/{grantId} {
+      allow read: if verifiedEmail()
+        && (owns(resource.data.ownerId) || resource.data.recipientUid == request.auth.uid);
+      allow create, update: if verifiedEmail()
+        && request.resource.data.keys().hasOnly(['ownerId', 'recipientUid'])
+        && owns(request.resource.data.ownerId)
+        && request.resource.data.recipientUid is string
+        && request.resource.data.recipientUid.size() > 0
+        && request.resource.data.recipientUid != request.auth.uid
+        && grantId == request.auth.uid + '_' + request.resource.data.recipientUid;
+      allow delete: if owns(resource.data.ownerId);
+    }
+
+    match /availability/{ownerId} {
+      allow read: if canViewAvailability(ownerId);
+      allow create, update: if verifiedEmail() && owns(ownerId)
+        && request.resource.data.keys().hasOnly(['windowStart', 'windowEnd', 'publishedAt'])
+        && request.resource.data.windowStart is timestamp
+        && request.resource.data.windowEnd is timestamp
+        && request.resource.data.windowEnd > request.resource.data.windowStart
+        && request.resource.data.windowEnd <= request.resource.data.windowStart + duration.value(91, 'd')
+        && request.resource.data.publishedAt is timestamp
+        && request.resource.data.publishedAt <= request.time
+        && request.resource.data.publishedAt > request.time - duration.value(5, 'm');
+      match /blocks/{blockId} {
+        allow read: if canViewAvailability(ownerId);
+        allow delete: if owns(ownerId);
+        allow create, update: if verifiedEmail() && owns(ownerId)
+          && request.resource.data.keys().hasOnly(['startDate', 'endDate', 'publishedAt'])
+          && request.resource.data.startDate is timestamp
+          && request.resource.data.endDate is timestamp
+          && request.resource.data.endDate > request.resource.data.startDate
+          && request.resource.data.publishedAt == getAfter(/databases/$(database)/documents/availability/$(ownerId)).data.publishedAt
+          && request.resource.data.startDate >= getAfter(/databases/$(database)/documents/availability/$(ownerId)).data.windowStart
+          && request.resource.data.endDate <= getAfter(/databases/$(database)/documents/availability/$(ownerId)).data.windowEnd;
+      }
     }
 
     match /emailDirectory/{emailKey} {
@@ -72,6 +127,13 @@ service cloud.firestore {
         allow create: if owns(userId) && validGroup(request.resource.data, userId);
         allow update: if owns(userId) && validGroup(request.resource.data, userId)
           && request.resource.data.createdAt == resource.data.createdAt;
+      }
+
+      match /sharing/{settingsId} {
+        allow read: if owns(userId);
+        allow create, update: if owns(userId) && settingsId == 'settings'
+          && request.resource.data.keys().hasOnly(['calendarIds'])
+          && request.resource.data.calendarIds is list;
       }
 
       match /devices/{deviceId}/eventMappings/{eventId} {

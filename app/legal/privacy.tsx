@@ -8,7 +8,7 @@ export default function PrivacyPolicy() {
     <ScrollView style={[styles.container, isDark && styles.containerDark]}>
       <View style={styles.content}>
         <Text style={[styles.title, isDark && styles.textLight]}>Privacy Policy</Text>
-        <Text style={[styles.lastUpdated, isDark && styles.textMuted]}>Last Updated: February 15, 2024</Text>
+        <Text style={[styles.lastUpdated, isDark && styles.textMuted]}>Last Updated: December 2, 2026</Text>
 
         <View style={styles.section}>
           <Text style={[styles.sectionTitle, isDark && styles.textLight]}>1. Introduction</Text>
@@ -45,6 +45,30 @@ export default function PrivacyPolicy() {
           </Text>
           <Text style={[styles.listItem, isDark && styles.textLight]}>
             • Usage patterns and preferences
+          </Text>
+          <Text style={[styles.subheading, isDark && styles.textLight]}>2.3. Contact Matching</Text>
+          <Text style={[styles.paragraph, isDark && styles.textLight]}>
+            With permission, Spackl reads device contacts locally. Choosing Find Spackl
+            contacts sends contact email addresses to Firebase for exact account lookups.
+            Checked email addresses and matching account IDs are saved in local app
+            storage for the signed-in account so matches survive restarts. This match
+            cache does not contain contact names, phone numbers, images or calendar
+            details, and it does not grant calendar access. Matching lookups are not
+            automatically rerun on reload; use Find Spackl contacts to refresh results.
+          </Text>
+          <Text style={[styles.subheading, isDark && styles.textLight]}>2.4. Android Push Notifications</Text>
+          <Text style={[styles.paragraph, isDark && styles.textLight]}>
+            When Android push is available and you opt in for this account on this
+            phone, Firebase Cloud Messaging uses a device token linked to your
+            account to deliver invitation alerts. Tokens are not readable by other
+            app users. Alerts have generic text, not event names, locations or notes.
+            Private routing data includes an invitation identifier, which can contain
+            a recipient address, and the destination account identifier. Opening an
+            alert requires signing in and checking current access. Opting out or
+            signing out removes the delivery registration; signing out requires
+            connectivity if server cleanup is pending. Previously queued alerts
+            may remain, but cannot open another account&apos;s invitation.
+            Inactive registrations expire after 30 days without renewal.
           </Text>
         </View>
 

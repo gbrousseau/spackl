@@ -3,6 +3,7 @@ import { render } from '@testing-library/react-native';
 import { usePathname, useRouter, useSegments } from 'expo-router';
 import { useAuth } from '@/context/AuthContext';
 import RootLayout from '@/app/_layout';
+jest.mock('@/components/NotificationLinkHandler', () => ({ NotificationLinkHandler: () => null }));
 
 jest.mock('expo-router', () => ({
   useRouter: jest.fn(),

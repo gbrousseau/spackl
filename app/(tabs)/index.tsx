@@ -6,11 +6,13 @@ import { format, parseISO, startOfDay, endOfDay, addDays, addMonths, subMonths, 
 import { Calendar as CalendarIcon, MapPin, Users, Plus, CircleAlert as AlertCircle, ChevronLeft, ChevronRight, ArrowLeft } from 'lucide-react-native';
 import { useTheme } from '@/context/ThemeContext';
 import { useCalendar } from '@/context/CalendarContext';
+import { useSync } from '@/context/SyncContext';
 
 export default function CalendarScreen() {
   const router = useRouter();
   const { isDark } = useTheme();
   const { events, loading, error, refreshEvents, clearError } = useCalendar();
+  const { revision } = useSync();
   const [selectedDate, setSelectedDate] = useState(new Date());
   const [currentMonth, setCurrentMonth] = useState(new Date());
   const [showEvents, setShowEvents] = useState(false);
@@ -18,7 +20,7 @@ export default function CalendarScreen() {
 
   useEffect(() => {
     refreshEvents(currentMonth);
-  }, [currentMonth, refreshEvents]);
+  }, [currentMonth, refreshEvents, revision]);
 
   const handleDateSelect = (date: Date) => {
     setSelectedDate(date);

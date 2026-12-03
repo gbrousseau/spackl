@@ -1,8 +1,7 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { View, Text, StyleSheet, TextInput, ScrollView, Pressable, Platform, Image, Alert, ActivityIndicator } from 'react-native';
+import React, { useState, useCallback, useRef } from 'react';
+import { View, Text, StyleSheet, TextInput, ScrollView, Pressable, Platform, Image, Alert, ActivityIndicator, Modal } from 'react-native';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import * as Calendar from 'expo-calendar/legacy';
-import * as Contacts from 'expo-contacts/legacy';
 import { addDays } from 'date-fns';
 import { Users, Save, Trash2, Search, X, UserPlus, User } from 'lucide-react-native';
 import { useTheme } from '@/context/ThemeContext';
@@ -11,8 +10,13 @@ import { LocationAutocomplete } from '@/components/LocationAutocomplete';
 import { DateTimePicker } from '@/components/DateTimePicker';
 import { useEventSync } from '@/hooks/useEventSync';
 import { EventService, ValidationError } from '@/services/EventService';
+import { InvitationService } from '@/services/InvitationService';
+import { EventAttendee, EventDetails, EventInvitation } from '@/types/calendar';
 import { FIREBASE_AUTH } from '@/firebaseConfig';
 import { useContacts } from '@/context/ContactsContext';
+import { useGroups } from '@/context/GroupContext';
+import { Group } from '@/services/GroupService';
+import { deduplicateInvitees, invitationRecipient } from '@/lib/invitationRecipients';
 
 type Participant = {
   id: string;
@@ -23,6 +27,17 @@ type Participant = {
   imageAvailable?: boolean;
   image?: { uri: string };
 };
+
+type ParticipantSelection = {
+  participants: Participant[];
+  message: string | null;
+  error: string | null;
+};
+
+function preferredPhoneNumber(phones?: { number: string }[]) {
+  return phones?.find((phone) => /^\+[1-9]\d{6,14}$/.test(phone.number.replace(/[\s().-]/g, '')))?.number
+    ?? phones?.[0]?.number;
+}
 
 function initialEvent(selectedDateParam: string | null) {
   const now = new Date();
@@ -39,26 +54,44 @@ export default function EventScreen() {
   const router = useRouter();
   const { isDark } = useTheme();
   const { refreshEvents } = useCalendar();
-  const { getContact } = useContacts();
+  const { contacts: deviceContacts, getContact, loading: contactsLoading, error: contactsError, refreshContacts } = useContacts();
+  const { groups, loading: groupsLoading, error: groupsError } = useGroups();
   const params = useLocalSearchParams();
   const id = typeof params.id === 'string' && params.id ? params.id : null;
   const calendarId = typeof params.calendarId === 'string' && params.calendarId ? params.calendarId : null;
   const selectedDateParam = typeof params.selectedDate === 'string' && params.selectedDate ? params.selectedDate : null;
   const { saveEvent, updateEvent, loading: isSaving, deleteEvent } = useEventSync();
   const [event, setEvent] = useState(() => initialEvent(selectedDateParam));
-  const [participants, setParticipants] = useState<Participant[]>([]);
+  const [selection, setSelection] = useState<ParticipantSelection>({
+    participants: [], message: null, error: null,
+  });
+  const { participants, message: selectionMessage, error: selectionError } = selection;
+  const [originalInvitees, setOriginalInvitees] = useState<EventAttendee[]>([]);
+  const [organizer, setOrganizer] = useState<EventInvitation['organizer'] | null>(null);
   const [showContactPicker, setShowContactPicker] = useState(false);
-  const [contacts, setContacts] = useState<Participant[]>([]);
+  const [pickerMode, setPickerMode] = useState<'contacts' | 'groups'>('contacts');
+  const [review, setReview] = useState<{ details: EventDetails; removed: EventAttendee[] } | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const saving = useRef(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadedEventId, setLoadedEventId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const canSave = !isSaving && !loading && (!id || loadedEventId === id);
+  const canSave = !isSaving && !submitting && !loading && (!id || loadedEventId === id);
+  const contacts: Participant[] = deviceContacts.map((contact) => ({
+    id: contact.id, name: contact.name, userId: contact.userId, email: contact.email,
+    phoneNumber: preferredPhoneNumber(contact.phoneNumbers),
+    imageAvailable: contact.imageAvailable, image: contact.image,
+  }));
 
   const loadEvent = useCallback(async (isActive: () => boolean) => {
     setLoading(true);
     setLoadedEventId(null);
-    setParticipants([]);
+    setSelection({ participants: [], message: null, error: null });
+    setOriginalInvitees([]);
+    setReview(null);
+    setShowContactPicker(false);
+    setOrganizer(null);
     setSearchQuery('');
     setError(null);
     if (!id) {
@@ -81,13 +114,13 @@ export default function EventScreen() {
         location: 'Sample Location',
         notes: 'Sample Notes',
       });
-      setParticipants([
+      setSelection({ participants: [
         {
           id: '1',
           name: 'Alice Johnson',
           email: 'alice@example.com',
         },
-      ]);
+      ], message: null, error: null });
       setLoadedEventId(id);
       setLoading(false);
       return;
@@ -129,16 +162,19 @@ export default function EventScreen() {
           location: eventDetails.location || '',
           notes: eventDetails.notes || '',
         });
+        if (eventDetails.organizerEmail) {
+          setOrganizer({ name: eventDetails.organizerEmail, email: eventDetails.organizerEmail });
+        }
 
         // Try to get attendees from local calendar first
         if ('attendees' in eventDetails) {
-          setParticipants((eventDetails.attendees as Array<{email?: string, name?: string, phoneNumber?: string, userId?: string}>).map(attendee => ({
+          setSelection({ participants: (eventDetails.attendees as Array<{email?: string, name?: string, phoneNumber?: string, userId?: string}>).map(attendee => ({
             id: attendee.email || attendee.name || '',
             userId: attendee.userId,
             name: attendee.name || attendee.email || '',
             email: attendee.email || '',
             phoneNumber: attendee.phoneNumber || '',
-          })));
+          })), message: null, error: null });
         }
 
         // Also fetch event details from Firestore to get the complete attendee list
@@ -151,17 +187,26 @@ export default function EventScreen() {
           
           const eventService = new EventService(currentUser.uid);
           const firestoreEvent = await eventService.getEventByLocalId(id);
-          if (!isActive()) return;
+          if (!isActive() || FIREBASE_AUTH.currentUser?.uid !== currentUser.uid) return;
+          if (firestoreEvent) {
+            setOrganizer(firestoreEvent.organizer);
+          } else {
+            const invitation = await new InvitationService(currentUser).getByLocalEventId(id);
+            if (!isActive() || FIREBASE_AUTH.currentUser?.uid !== currentUser.uid) return;
+            if (invitation) setOrganizer(invitation.organizer);
+          }
           
-          if (firestoreEvent && firestoreEvent.attendees && firestoreEvent.attendees.length > 0) {
+          if (firestoreEvent) {
+            const savedInvitees = deduplicateInvitees(firestoreEvent.attendees ?? []);
+            setOriginalInvitees(savedInvitees);
             // Update participants with Firestore data
-            setParticipants(firestoreEvent.attendees.map((attendee: {name?: string, email?: string, phoneNumber?: string, userId?: string}) => ({
-              id: attendee.email || attendee.name || '',
+            setSelection({ participants: savedInvitees.map((attendee) => ({
+              id: invitationRecipient(attendee).key,
               userId: attendee.userId,
               name: attendee.name || attendee.email || '',
               email: attendee.email || '',
               phoneNumber: attendee.phoneNumber || '',
-            })));
+            })), message: null, error: null });
           }
           setLoadedEventId(id);
         } catch (firestoreErr) {
@@ -183,52 +228,11 @@ export default function EventScreen() {
     }
   }, [id, calendarId, selectedDateParam]);
 
-  const loadContacts = useCallback(async () => {
-    if (Platform.OS === 'web') {
-      setContacts([]);
-      return;
-    }
-
-    try {
-      const { status } = await Contacts.requestPermissionsAsync();
-      if (status !== 'granted') {
-        setError('Contacts permission was denied');
-        return;
-      }
-
-      const { data } = await Contacts.getContactsAsync({
-        fields: [Contacts.Fields.Emails, Contacts.Fields.PhoneNumbers, Contacts.Fields.Image],
-      });
-
-      // Filter contacts to only include those with a phone number
-      const contactsWithPhone = data.filter(contact => 
-        contact.phoneNumbers && contact.phoneNumbers.length > 0
-      );
-
-      const formattedContacts = contactsWithPhone.map(contact => ({
-        id: contact.id || `contact-${Math.random().toString(36).substring(2, 9)}`,
-        name: contact.name || 'No Name',
-        email: contact.emails?.[0]?.email,
-        phoneNumber: contact.phoneNumbers?.[0]?.number,
-        imageAvailable: contact.imageAvailable,
-        image: contact.image?.uri ? { uri: contact.image.uri } : undefined,
-      }));
-
-      setContacts(formattedContacts);
-    } catch (err) {
-      console.error('Error loading contacts:', err);
-    }
-  }, []);
-
   useFocusEffect(useCallback(() => {
     let active = true;
     void loadEvent(() => active);
     return () => { active = false; };
   }, [loadEvent]));
-
-  useEffect(() => {
-    loadContacts();
-  }, [loadContacts]);
 
   const handleDeleteEvent = async () => {
     if (!id || !calendarId) {
@@ -282,8 +286,11 @@ export default function EventScreen() {
     }
   };
 
-  const handleSaveEvent = async () => {
-    if (!canSave) return;
+  const handleSaveEvent = async (eventDetails: EventDetails) => {
+    if (!canSave || saving.current) return;
+    saving.current = true;
+    setSubmitting(true);
+    setError(null);
     try {
       if (Platform.OS !== 'web') {
         const { status } = await Calendar.requestCalendarPermissionsAsync();
@@ -292,21 +299,6 @@ export default function EventScreen() {
           return;
         }
       }
-
-      const eventDetails = {
-        title: event.title || 'New Event',
-        startDate: event.startDate,
-        endDate: event.endDate,
-        location: event.location,
-        notes: event.notes,
-        attendees: participants.map(participant => ({
-          userId: participant.userId,
-          name: participant.name,
-          email: participant.email,
-          phoneNumber: participant.phoneNumber,
-          status: 'pending',
-        })),
-      };
 
       if (!id) {
         const savedEvent = await saveEvent(eventDetails);
@@ -322,20 +314,7 @@ export default function EventScreen() {
 
       await refreshEvents(new Date());
       
-      // Send notifications to participants if available
-      if (Platform.OS !== 'web' && participants.length > 0) {
-        try {
-          await sendEventNotification(participants, {
-            title: event.title,
-            startDate: event.startDate,
-            location: event.location,
-          });
-        } catch (notificationError) {
-          console.error('Error sending notifications:', notificationError);
-          // Continue with navigation even if notifications fail
-        }
-      }
-
+      setReview(null);
       router.back();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to save event';
@@ -345,19 +324,81 @@ export default function EventScreen() {
       } else {
         console.error('Error saving event:', err);
       }
+    } finally {
+      saving.current = false;
+      setSubmitting(false);
     }
   };
 
-  const addParticipant = (contact: Participant) => {
-    if (!participants.find(p => p.id === contact.id)) {
-      const matched = getContact(contact.id);
-      setParticipants([...participants, { ...contact, userId: matched?.userId }]);
+  const prepareSave = () => {
+    if (!canSave) return;
+    try {
+      const attendees = deduplicateInvitees(participants).map(
+        ({ userId, name, email, phoneNumber }) => ({
+          ...(userId ? { userId } : {}),
+          name,
+          ...(email ? { email } : {}),
+          ...(phoneNumber ? { phoneNumber } : {}),
+        }),
+      );
+      const details: EventDetails = { ...event, title: event.title || 'New Event', attendees };
+      const keys = new Set(attendees.map((attendee) => invitationRecipient(attendee).key));
+      const removed = originalInvitees.filter((attendee) => !keys.has(invitationRecipient(attendee).key));
+      setError(null);
+      if (attendees.length || removed.length) setReview({ details, removed });
+      else void handleSaveEvent(details);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to review invitations.');
     }
+  };
+
+  const addParticipants = (added: Participant[], source: string) => {
+    setSelection((previous) => {
+      try {
+        if (!added.length) throw new Error('This group has no members. Add contacts to the group first.');
+        const next = deduplicateInvitees([...previous.participants, ...added]);
+        return {
+          participants: next,
+          error: null,
+          message: `${next.length - previous.participants.length} new recipients added from ${source}. ${next.length} total; duplicate delivery identities are included only once.`,
+        };
+      } catch (err) {
+        return {
+          ...previous,
+          message: null,
+          error: `${source}: ${err instanceof Error ? err.message : 'Unable to add recipients.'} No recipients were added.`,
+        };
+      }
+    });
+  };
+
+  const addGroup = (group: Group) => {
+    const members = group.members.map((member): Participant => {
+      const matched = getContact(member.id);
+      // Native contact IDs are installation-local; require the saved email too.
+      const sameEmail = member.email && matched?.email?.trim().toLowerCase() === member.email.trim().toLowerCase();
+      return {
+        id: `group:${group.id}:${member.id}`,
+        name: member.name,
+        email: member.email,
+        userId: sameEmail ? matched?.userId : undefined,
+        phoneNumber: preferredPhoneNumber(member.phoneNumbers),
+      };
+    });
+    addParticipants(members, group.name);
+  };
+
+  const addParticipant = (contact: Participant) => {
+    addParticipants([contact], contact.name);
     setSearchQuery('');
   };
 
   const removeParticipant = (participantId: string) => {
-    setParticipants(participants.filter(p => p.id !== participantId));
+    setSelection((previous) => ({
+      participants: previous.participants.filter((participant) => participant.id !== participantId),
+      message: null,
+      error: null,
+    }));
   };
 
   const filteredContacts = contacts.filter(contact => {
@@ -371,6 +412,7 @@ export default function EventScreen() {
     const searchString = `${contact.name} ${contact.email || ''}`.toLowerCase();
     return searchTerms.every(term => searchString.includes(term));
   });
+  const filteredGroups = groups.filter((group) => group.name.toLowerCase().includes(searchQuery.trim().toLowerCase()));
 
   if (loading) {
     return (
@@ -475,7 +517,7 @@ export default function EventScreen() {
 
         <View style={styles.inputGroup}>
           <View style={styles.labelRow}>
-            <Text style={[styles.label, isDark && styles.textLight]}>Participants</Text>
+            <Text style={[styles.label, isDark && styles.textLight]}>Participants ({participants.length} {participants.length === 1 ? 'invitee' : 'invitees'})</Text>
             <Pressable
               style={styles.addParticipantButton}
               onPress={() => {
@@ -486,7 +528,30 @@ export default function EventScreen() {
               <Text style={styles.addParticipantText}>Add</Text>
             </Pressable>
           </View>
+          <Text style={[styles.contactEmail, isDark && styles.textMuted]}>
+            Add contacts or groups, then review before saving. Group membership is copied now; later group changes do not change this event.
+          </Text>
+          {selectionMessage && <Text accessibilityLiveRegion="polite" style={[styles.contactEmail, isDark && styles.textMuted]}>{selectionMessage}</Text>}
+          {selectionError && <Text accessibilityRole="alert" style={styles.errorText}>{selectionError}</Text>}
 
+          {organizer && (
+            <View style={[styles.participantsList, isDark && styles.participantsListDark]}>
+              <View style={[styles.participantItem, isDark && styles.participantItemDark]}>
+                <View style={[styles.participantImagePlaceholder, isDark && styles.participantImagePlaceholderDark]}>
+                  <User size={16} color={isDark ? '#94a3b8' : '#64748b'} />
+                </View>
+                <View style={styles.participantInfo}>
+                  <Text style={[styles.participantName, isDark && styles.textLight]}>
+                    {organizer.name || organizer.email}
+                  </Text>
+                  {organizer.email && organizer.email !== organizer.name && (
+                    <Text style={[styles.participantEmail, isDark && styles.textMuted]}>{organizer.email}</Text>
+                  )}
+                  <Text style={[styles.participantEmail, isDark && styles.textMuted]}>Organizer</Text>
+                </View>
+              </View>
+            </View>
+          )}
           {participants.length > 0 ? (
             <View style={[styles.participantsList, isDark && styles.participantsListDark]}>
               {participants.map((participant) => (
@@ -508,6 +573,8 @@ export default function EventScreen() {
                     )}
                   </View>
                   <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={`Remove ${participant.name}`}
                     style={styles.removeParticipantButton}
                     onPress={() => removeParticipant(participant.id)}>
                     <X size={16} color="#ef4444" />
@@ -515,23 +582,33 @@ export default function EventScreen() {
                 </View>
               ))}
             </View>
-          ) : (
+          ) : !organizer ? (
             <View style={[styles.noParticipants, isDark && styles.noParticipantsDark]}>
               <Users size={24} color={isDark ? '#94a3b8' : '#64748b'} />
               <Text style={[styles.noParticipantsText, isDark && styles.textMuted]}>No participants added</Text>
             </View>
-          )}
+          ) : null}
         </View>
 
         {showContactPicker && (
           <View style={[styles.contactPicker, isDark && styles.contactPickerDark]}>
+            <View style={styles.pickerTabs}>
+              {(['contacts', 'groups'] as const).map((mode) => (
+                <Pressable key={mode} accessibilityRole="button" accessibilityState={{ selected: pickerMode === mode }} onPress={() => setPickerMode(mode)}>
+                  <Text style={[styles.addParticipantText, pickerMode === mode && styles.selectedTab]}>{mode === 'contacts' ? 'Contacts' : 'Groups'}</Text>
+                </Pressable>
+              ))}
+              <Pressable accessibilityRole="button" accessibilityLabel="Close recipient picker" onPress={() => setShowContactPicker(false)}>
+                <X size={20} color={isDark ? '#94a3b8' : '#64748b'} />
+              </Pressable>
+            </View>
             <View style={styles.searchContainer}>
               <Search size={20} color={isDark ? '#94a3b8' : '#64748b'} />
               <TextInput
                 style={[styles.searchInput, isDark && styles.textLight]}
                 value={searchQuery}
                 onChangeText={setSearchQuery}
-                placeholder="Search contacts..."
+                placeholder={pickerMode === 'contacts' ? 'Search contacts...' : 'Search groups...'}
                 placeholderTextColor={isDark ? '#94a3b8' : '#64748b'}
                 autoFocus
               />
@@ -544,13 +621,35 @@ export default function EventScreen() {
 
             <ScrollView 
               style={styles.contactsList}
+              nestedScrollEnabled
               contentContainerStyle={styles.contactsListContent}
               showsVerticalScrollIndicator={true}
               bounces={true}>
-              {filteredContacts.length > 0 ? (
+              {pickerMode === 'groups' ? (
+                groupsLoading ? <ActivityIndicator accessibilityLabel="Loading groups" /> :
+                groupsError ? <Text accessibilityRole="alert" style={styles.errorText}>{groupsError}</Text> :
+                filteredGroups.length ? filteredGroups.map((group) => (
+                  <Pressable key={group.id} accessibilityRole="button" accessibilityLabel={`Add group ${group.name}`} style={[styles.contactItem, isDark && styles.contactItemDark]} onPress={() => addGroup(group)}>
+                    <View style={styles.contactInfo}>
+                      <Text style={[styles.contactName, isDark && styles.textLight]}>{group.name}</Text>
+                      <Text style={[styles.contactEmail, isDark && styles.textMuted]}>{group.members.length} members - add current members</Text>
+                    </View>
+                    <UserPlus size={20} color="#0891b2" />
+                  </Pressable>
+                )) : <Text style={[styles.noContactsText, isDark && styles.textMuted]}>{groups.length ? 'No groups match your search.' : 'No groups yet. Create a contact group first.'}</Text>
+              ) : contactsLoading ? <ActivityIndicator accessibilityLabel="Loading contacts" /> : contactsError ? (
+                <View>
+                  <Text accessibilityRole="alert" style={styles.errorText}>{contactsError}</Text>
+                  <Pressable accessibilityRole="button" onPress={() => { void refreshContacts(); }}>
+                    <Text style={styles.addParticipantText}>Retry Contacts</Text>
+                  </Pressable>
+                </View>
+              ) : filteredContacts.length > 0 ? (
                 filteredContacts.map((contact) => (
                   <Pressable
                     key={contact.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Add contact ${contact.name}`}
                     style={[styles.contactItem, isDark && styles.contactItemDark]}
                     onPress={() => addParticipant(contact)}>
                     {contact.imageAvailable && contact.image ? (
@@ -612,20 +711,72 @@ export default function EventScreen() {
 
           <Pressable 
             style={[styles.saveButton, !canSave && styles.buttonDisabled]}
-            onPress={handleSaveEvent}
+            accessibilityRole="button"
+            onPress={prepareSave}
             disabled={!canSave}>
             <Save size={20} color="#ffffff" />
             <Text style={styles.saveButtonText}>
-              {isSaving ? 'Saving...' : id ? 'Save Changes' : 'Create Event'}
+              {isSaving || submitting ? 'Saving...' : participants.length || originalInvitees.length ? 'Review Invitations' : id ? 'Save Changes' : 'Create Event'}
             </Text>
           </Pressable>
         </View>
+        <Modal visible={!!review} transparent animationType="slide" onRequestClose={() => { if (!submitting && !isSaving) setReview(null); }}>
+          <View style={styles.modalOverlay}>
+            <View accessibilityViewIsModal style={[styles.reviewContent, isDark && styles.containerDark]}>
+              <Text accessibilityRole="header" style={[styles.label, isDark && styles.textLight]}>Review Invitations</Text>
+              <Text style={[styles.contactName, isDark && styles.textLight]}>{review?.details.title}</Text>
+              <Text style={[styles.contactEmail, isDark && styles.textMuted]}>No invitations are sent until you confirm. Existing responses are preserved.</Text>
+              {error && <Text accessibilityRole="alert" style={styles.errorText}>{error}</Text>}
+              <ScrollView>
+                <Text style={[styles.label, isDark && styles.textLight]}>{review?.details.attendees?.length ?? 0} {review?.details.attendees?.length === 1 ? 'recipient' : 'recipients'}</Text>
+                {review?.details.attendees?.map((attendee) => {
+                  const recipient = invitationRecipient(attendee);
+                  return (
+                    <View key={recipient.key} style={styles.contactItem}>
+                      <View style={styles.contactInfo}>
+                        <Text style={[styles.contactName, isDark && styles.textLight]}>{attendee.name || attendee.email || attendee.phoneNumber || 'Spackl contact'}</Text>
+                        <Text style={[styles.contactEmail, isDark && styles.textMuted]}>
+                          {recipient.recipientUid ? `Spackl account${attendee.email ? ` (${attendee.email})` : ''}` : recipient.recipientEmail || recipient.recipientPhone}
+                        </Text>
+                      </View>
+                    </View>
+                  );
+                })}
+                {!!review?.removed.length && (
+                  <>
+                    <Text style={styles.errorText}>{review.removed.length} {review.removed.length === 1 ? 'invitation' : 'invitations'} will be cancelled</Text>
+                    {review.removed.map((attendee) => <Text key={invitationRecipient(attendee).key} style={[styles.contactEmail, isDark && styles.textMuted]}>{attendee.name || attendee.email || attendee.phoneNumber || 'Spackl contact'}</Text>)}
+                  </>
+                )}
+              </ScrollView>
+              <Pressable accessibilityRole="button" disabled={!canSave} style={[styles.reviewConfirm, !canSave && styles.buttonDisabled]} onPress={() => { if (review) void handleSaveEvent(review.details); }}>
+                <Text style={styles.saveButtonText}>{submitting || isSaving ? 'Saving...' : 'Confirm & Save'}</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" disabled={submitting || isSaving} onPress={() => setReview(null)}>
+                <Text style={styles.addParticipantText}>Back to Editing</Text>
+              </Pressable>
+            </View>
+          </View>
+        </Modal>
       </View>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
+  pickerTabs: {
+    flexDirection: 'row', justifyContent: 'space-between', padding: 12, gap: 16,
+  },
+  selectedTab: { textDecorationLine: 'underline' },
+  modalOverlay: {
+    flex: 1, backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'center', padding: 24,
+  },
+  reviewContent: {
+    backgroundColor: '#ffffff', borderRadius: 12, padding: 20, maxHeight: '90%', gap: 12,
+  },
+  reviewConfirm: {
+    backgroundColor: '#0891b2', borderRadius: 12, padding: 16, alignItems: 'center',
+  },
   container: {
     flex: 1,
     backgroundColor: '#f8fafc',
@@ -1037,13 +1188,3 @@ const styles = StyleSheet.create({
     opacity: 0.5,
   },
 });
-
-function sendEventNotification(participants: Participant[], eventDetails: { title: string; startDate: Date; location: string; }) {
-  // This is a placeholder implementation
-  // In a real app, you would use a notification service like Firebase Cloud Messaging
-  console.log('Sending notifications to participants:', participants);
-  console.log('Event details:', eventDetails);
-  
-  // Return a resolved promise to indicate success
-  return Promise.resolve();
-}

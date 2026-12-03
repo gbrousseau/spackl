@@ -20,6 +20,7 @@ import {
   writeBatch,
   runTransaction,
   Timestamp,
+  serverTimestamp,
 } from 'firebase/firestore';
 
 let environment;
@@ -91,8 +92,22 @@ async function seed(extraInvitations = {}) {
     for (const [id, data] of Object.entries(extraInvitations)) {
       await setDoc(doc(db, 'invitations', id), { ...invitation, ...data });
     }
+
   });
 }
+
+test('push tokens, delivery receipts and rate counters are server-only', async () => {
+  for (const path of ['pushDevices/secret', 'pushDeliveries/receipt', 'pushLimits/limit']) {
+    await environment.withSecurityRulesDisabled(async context => {
+      await setDoc(doc(context.firestore(), path), { ownerId: 'guest', token: 'private' });
+    });
+    for (const db of [guest(), database('owner'), environment.unauthenticatedContext().firestore()]) {
+      await assertFails(getDoc(doc(db, path)));
+      await assertFails(setDoc(doc(db, path), { ownerId: 'guest', enabled: true }));
+      await assertFails(deleteDoc(doc(db, path)));
+    }
+  }
+});
 
 test('email discovery is opt-in, exact-get only, and bound to verified ownership', async () => {
   const db = guest();
@@ -121,6 +136,97 @@ test('directory keys escape percent and slash without aliasing different emails'
   const db = database('encoded', { email, email_verified: true });
   await assertSucceeds(setDoc(doc(db, 'emailDirectory', 'test%25%2Fname@example.com'), { uid: 'encoded', email }));
   await assertFails(setDoc(doc(db, 'emailDirectory', 'test%2Fname@example.com'), { uid: 'encoded', email }));
+});
+
+test('busy/free publication exposes only intervals to explicitly authorized recipients and revocation removes access', async () => {
+  const owner = database('owner', { email: 'owner@example.com', email_verified: true });
+  const recipient = guest();
+  const outsider = database('outsider', { email: 'other@example.com', email_verified: true });
+  const now = Timestamp.now();
+  const windowStart = Timestamp.fromMillis(now.toMillis() - 3600000);
+  const windowEnd = Timestamp.fromMillis(now.toMillis() + 90 * 86400000);
+  const header = { windowStart, windowEnd, publishedAt: now };
+  const block = { startDate: now, endDate: Timestamp.fromMillis(now.toMillis() + 3600000), publishedAt: now };
+  const batch = writeBatch(owner);
+  batch.set(doc(owner, 'availability/owner'), header);
+  batch.set(doc(owner, 'availability/owner/blocks/busy-0'), block);
+  await assertSucceeds(batch.commit());
+  await assertFails(getDoc(doc(recipient, 'availability/owner')));
+  await assertFails(getDocs(collection(recipient, 'availability/owner/blocks')));
+  await assertSucceeds(setDoc(doc(owner, 'sharingGrants/owner_guest'), { ownerId: 'owner', recipientUid: 'guest' }));
+  await assertSucceeds(getDoc(doc(recipient, 'availability/owner')));
+  const blocks = await assertSucceeds(getDocs(collection(recipient, 'availability/owner/blocks')));
+  assert.deepEqual(Object.keys(blocks.docs[0].data()).sort(), ['endDate', 'publishedAt', 'startDate']);
+  await assertFails(getDoc(doc(outsider, 'availability/owner')));
+  await assertFails(getDocs(collection(recipient, 'availability')));
+  await assertFails(getDoc(doc(recipient, eventPath)));
+  await assertFails(setDoc(doc(recipient, 'availability/owner/blocks/busy-0'), block));
+  await assertFails(setDoc(doc(owner, 'availability/owner/blocks/leak'), { ...block, title: 'Private title' }));
+  await assertFails(setDoc(doc(owner, 'availability/owner/blocks/native'), { ...block, localEventId: 'native-123' }));
+  await assertFails(setDoc(doc(owner, 'availability/owner'), { ...header, notes: 'Private notes' }));
+  await assertFails(deleteDoc(doc(recipient, 'sharingGrants/owner_guest')));
+  await assertSucceeds(deleteDoc(doc(owner, 'sharingGrants/owner_guest')));
+  await assertFails(getDoc(doc(recipient, 'availability/owner')));
+  await assertFails(getDocs(collection(recipient, 'availability/owner/blocks')));
+});
+
+test('sharing grants cannot be forged, redirected, or used through ambiguous ID collisions', async () => {
+  const owner = database('owner', { email: 'owner@example.com', email_verified: true });
+  await assertFails(setDoc(doc(guest(), 'sharingGrants/owner_guest'), { ownerId: 'owner', recipientUid: 'guest' }));
+  await assertFails(setDoc(doc(owner, 'sharingGrants/wrong'), { ownerId: 'owner', recipientUid: 'guest' }));
+  await assertFails(setDoc(doc(database('owner'), 'sharingGrants/owner_guest'), { ownerId: 'owner', recipientUid: 'guest' }));
+  await assertSucceeds(setDoc(doc(owner, 'sharingGrants/owner_guest'), { ownerId: 'owner', recipientUid: 'guest' }));
+  await assertSucceeds(getDocs(query(collection(owner, 'sharingGrants'), where('ownerId', '==', 'owner'))));
+  await assertSucceeds(getDocs(query(collection(guest(), 'sharingGrants'), where('recipientUid', '==', 'guest'))));
+  await assertFails(getDocs(collection(guest(), 'sharingGrants')));
+  const collisionOwner = database('a', { email: 'a@example.com', email_verified: true });
+  await assertSucceeds(setDoc(doc(collisionOwner, 'sharingGrants/a_b_c'), { ownerId: 'a', recipientUid: 'b_c' }));
+  await environment.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), 'availability/a_b'), {
+      windowStart: time, windowEnd: Timestamp.fromMillis(time.toMillis() + 86400000), publishedAt: time,
+    });
+  });
+  await assertFails(getDoc(doc(database('c', { email: 'c@example.com', email_verified: true }), 'availability/a_b')));
+});
+
+test('a 450-write publication is atomic and out-of-window or mismatched busy blocks are rejected', async () => {
+  const owner = database('owner', { email: 'owner@example.com', email_verified: true });
+  const now = Timestamp.now();
+  const metadata = {
+    windowStart: now,
+    windowEnd: Timestamp.fromMillis(now.toMillis() + 90 * 86400000),
+    publishedAt: serverTimestamp(),
+  };
+  await environment.withSecurityRulesDisabled(async (context) => {
+    const batch = writeBatch(context.firestore());
+    for (let index = 0; index < 225; index++) {
+      batch.set(doc(context.firestore(), `availability/owner/blocks/old-${index}`), {
+        startDate: now, endDate: Timestamp.fromMillis(now.toMillis() + 60000), publishedAt: now,
+      });
+    }
+    await batch.commit();
+  });
+  const batch = writeBatch(owner);
+  for (let index = 0; index < 225; index++)
+    batch.delete(doc(owner, `availability/owner/blocks/old-${index}`));
+  batch.set(doc(owner, 'availability/owner'), metadata);
+  batch.set(doc(owner, 'users/owner/sharing/settings'), { calendarIds: ['native-private-calendar'] });
+  for (let index = 0; index < 223; index++) {
+    batch.set(doc(owner, `availability/owner/blocks/busy-${index}`), {
+      startDate: Timestamp.fromMillis(now.toMillis() + index * 120000),
+      endDate: Timestamp.fromMillis(now.toMillis() + index * 120000 + 60000),
+      publishedAt: serverTimestamp(),
+    });
+  }
+  await assertSucceeds(batch.commit());
+  assert.equal((await getDocs(collection(owner, 'availability/owner/blocks'))).size, 223);
+  await assertFails(setDoc(doc(owner, 'availability/owner/blocks/invalid'), {
+    startDate: now, endDate: metadata.windowEnd, publishedAt: time,
+  }));
+  await assertFails(setDoc(doc(owner, 'availability/owner/blocks/invalid'), {
+    startDate: now, endDate: Timestamp.fromMillis(metadata.windowEnd.toMillis() + 60000), publishedAt: now,
+  }));
+  await assertFails(getDoc(doc(guest(), 'users/owner/sharing/settings')));
 });
 
 test('an organizer can atomically create an individual event and invitation; legacy arrays and native IDs are rejected', async () => {

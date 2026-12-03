@@ -45,6 +45,11 @@ jest.mock('firebase/storage', () => ({
   getStorage: jest.fn(),
 }));
 
+jest.mock('firebase/functions', () => ({
+  getFunctions: jest.fn(),
+  httpsCallable: jest.fn(() => jest.fn()),
+}));
+
 jest.mock('firebase/firestore', () => {
   class Timestamp {
     constructor(milliseconds) { this.milliseconds = milliseconds; }
@@ -62,6 +67,10 @@ jest.mock('firebase/firestore', () => {
   doc: jest.fn((parent, ...segments) => reference(parent, segments.length ? segments : [`cloud-${++nextId}`])),
   getDoc: jest.fn(),
   getDocFromServer: jest.fn(),
+  getDocsFromServer: jest.fn(),
+  writeBatch: jest.fn(),
+  onSnapshot: jest.fn(),
+  serverTimestamp: jest.fn(() => ({ type: 'serverTimestamp' })),
   setDoc: jest.fn(),
   updateDoc: jest.fn(),
   collection: jest.fn((parent, ...segments) => reference(parent, segments)),
