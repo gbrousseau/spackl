@@ -6,11 +6,18 @@ export default function CalendarLayout() {
 
   return (
     <Stack>
-      <Stack.Screen 
-        name="index" 
-        options={{ 
-          headerShown: false 
-        }} 
+      <Stack.Screen
+        name="index"
+        options={{
+          title: 'Calendar',
+          headerShadowVisible: false,
+          headerStyle: {
+            backgroundColor: isDark ? '#1e293b' : '#ffffff',
+          },
+          headerTitleStyle: {
+            color: isDark ? '#f8fafc' : '#0f172a',
+          },
+        }}
       />
       <Stack.Screen
         name="event"

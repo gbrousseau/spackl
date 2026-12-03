@@ -12,6 +12,7 @@ export class SyncCancelledError extends Error {}
 export interface SyncSettings {
   enabled: boolean;
   calendarIds: string[];
+  confirmed: boolean;
 }
 
 export class CalendarSyncService {
@@ -23,26 +24,32 @@ export class CalendarSyncService {
 
   async settings(): Promise<SyncSettings> {
     const stored = await AsyncStorage.getItem(this.key('settings'));
-    if (!stored) return { enabled: false, calendarIds: [] };
+    if (!stored) return { enabled: false, calendarIds: [], confirmed: false };
     const data: unknown = JSON.parse(stored);
     if (!data || typeof data !== 'object' || !('enabled' in data) ||
         typeof data.enabled !== 'boolean' || !('calendarIds' in data) ||
         !Array.isArray(data.calendarIds) ||
-        !data.calendarIds.every((id: unknown) => typeof id === 'string'))
+        !data.calendarIds.every((id: unknown) => typeof id === 'string') ||
+        ('confirmed' in data && typeof data.confirmed !== 'boolean'))
       throw new Error('Invalid automatic-sync settings. Publish your selection again.');
-    return { enabled: data.enabled, calendarIds: data.calendarIds };
+    return {
+      enabled: data.enabled,
+      calendarIds: data.calendarIds,
+      confirmed: 'confirmed' in data && typeof data.confirmed === 'boolean'
+        ? data.confirmed : data.calendarIds.length > 0,
+    };
   }
 
   async rememberPublication(calendarIds: string[]): Promise<void> {
     const settings = await this.settings();
     await AsyncStorage.setItem(this.key('settings'), JSON.stringify({
-      enabled: settings.enabled, calendarIds: [...new Set(calendarIds)],
+      enabled: settings.enabled, calendarIds: [...new Set(calendarIds)], confirmed: true,
     }));
   }
 
   async setEnabled(enabled: boolean): Promise<void> {
     const settings = await this.settings();
-    if (enabled && !settings.calendarIds.length)
+    if (enabled && !settings.confirmed)
       throw new Error('Use Publish / Refresh Availability on this phone before enabling automatic updates.');
     await AsyncStorage.setItem(this.key('settings'), JSON.stringify({ ...settings, enabled }));
   }
@@ -54,7 +61,7 @@ export class CalendarSyncService {
     const linked = Platform.OS === 'web' ? [] : await mappings.listFromServer();
     const settings = await this.settings();
     checkActive();
-    if (linked.length || (settings.enabled && this.user.emailVerified)) {
+    if (linked.length || (settings.enabled && this.user.emailVerified && settings.calendarIds.length > 0)) {
       const permission = await Calendar.getCalendarPermissionsAsync();
       if (permission.status !== 'granted')
         throw new Error('Calendar sync needs calendar access. Enable it in phone Settings and retry.');

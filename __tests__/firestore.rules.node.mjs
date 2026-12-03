@@ -109,6 +109,81 @@ test('push tokens, delivery receipts and rate counters are server-only', async (
   }
 });
 
+test('private schedules are owner-only and must be published atomically', async () => {
+  const owner = database('owner', { email: 'owner@example.com', email_verified: true });
+  const recipient = guest();
+  const schedule = doc(owner, 'users/owner/privateAvailability/schedule');
+  const header = doc(owner, 'availability/owner');
+  const publishedBlock = doc(owner, 'availability/owner/blocks/busy-0');
+  await setDoc(doc(owner, 'sharingGrants/owner_guest'), { ownerId: 'owner', recipientUid: 'guest' });
+  await assertFails(setDoc(schedule, { revision: 1, blocks: [{ label: 'Private commute' }] }));
+  const start = Timestamp.fromMillis(Date.now() - 60000);
+  const end = Timestamp.fromMillis(Date.now() + 3600000);
+  const batch = writeBatch(owner);
+  batch.set(schedule, { revision: 1, blocks: [{ label: 'Private commute' }] });
+  batch.set(header, {
+    windowStart: start, windowEnd: end, publishedAt: serverTimestamp(),
+    scheduleRevision: 1, previousPublishedAt: null,
+  });
+  batch.set(publishedBlock, { startDate: start, endDate: end, publishedAt: serverTimestamp() });
+  await assertSucceeds(batch.commit());
+
+  assert.equal((await assertSucceeds(getDoc(schedule))).data().blocks[0].label, 'Private commute');
+  await assertFails(getDoc(doc(recipient, 'users/owner/privateAvailability/schedule')));
+  const visible = (await assertSucceeds(getDoc(doc(recipient, 'availability/owner/blocks/busy-0')))).data();
+  assert.deepEqual(Object.keys(visible).sort(), ['endDate', 'publishedAt', 'startDate']);
+  await assertFails(setDoc(schedule, { revision: 2, blocks: [] }));
+  await assertFails(deleteDoc(schedule));
+  await assertFails(setDoc(doc(recipient, 'users/owner/privateAvailability/schedule'), { revision: 2, blocks: [] }));
+});
+
+test('legacy, stale, and concurrent publications cannot overwrite a private schedule', async () => {
+  const owner = database('owner', { email: 'owner@example.com', email_verified: true });
+  const schedule = doc(owner, 'users/owner/privateAvailability/schedule');
+  const header = doc(owner, 'availability/owner');
+  const start = Timestamp.fromMillis(Date.now() - 60000);
+  const end = Timestamp.fromMillis(Date.now() + 3600000);
+  const create = writeBatch(owner);
+  create.set(schedule, { revision: 1, blocks: [] });
+  create.set(header, { windowStart: start, windowEnd: end, publishedAt: serverTimestamp(), scheduleRevision: 1, previousPublishedAt: null });
+  await assertSucceeds(create.commit());
+  const previous = (await getDoc(header)).data().publishedAt;
+
+  await assertFails(setDoc(header, { windowStart: start, windowEnd: end, publishedAt: serverTimestamp() }));
+  await assertFails(setDoc(header, { windowStart: start, windowEnd: end, publishedAt: serverTimestamp(), scheduleRevision: 0, previousPublishedAt: previous }));
+  await assertSucceeds(setDoc(header, { windowStart: start, windowEnd: end, publishedAt: serverTimestamp(), scheduleRevision: 1, previousPublishedAt: previous }));
+  await assertFails(setDoc(header, { windowStart: start, windowEnd: end, publishedAt: serverTimestamp(), scheduleRevision: 1, previousPublishedAt: previous }));
+  const current = (await getDoc(header)).data().publishedAt;
+  const change = writeBatch(owner);
+  change.set(schedule, { revision: 2, blocks: [{ label: 'New block' }] });
+  change.set(header, { windowStart: start, windowEnd: end, publishedAt: serverTimestamp(), scheduleRevision: 2, previousPublishedAt: current });
+  await assertSucceeds(change.commit());
+  const staleChange = writeBatch(owner);
+  staleChange.set(schedule, { revision: 2, blocks: [] });
+  staleChange.set(header, { windowStart: start, windowEnd: end, publishedAt: serverTimestamp(), scheduleRevision: 2, previousPublishedAt: current });
+  await assertFails(staleChange.commit());
+  assert.equal((await getDoc(schedule)).data().blocks[0].label, 'New block');
+});
+
+test('rules permit a private schedule publication at the 450-write bound', async () => {
+  const owner = database('owner', { email: 'owner@example.com', email_verified: true });
+  const start = Timestamp.fromMillis(Date.now() - 60000);
+  const end = Timestamp.fromMillis(Date.now() + 3600000);
+  const batch = writeBatch(owner);
+  batch.set(doc(owner, 'users/owner/privateAvailability/schedule'), { revision: 1, blocks: [] });
+  batch.set(doc(owner, 'users/owner/sharing/settings'), { calendarIds: [] });
+  batch.set(doc(owner, 'availability/owner'), {
+    windowStart: start, windowEnd: end, publishedAt: serverTimestamp(),
+    scheduleRevision: 1, previousPublishedAt: null,
+  });
+  for (let index = 0; index < 447; index++) {
+    batch.set(doc(owner, `availability/owner/blocks/busy-${index}`), {
+      startDate: start, endDate: end, publishedAt: serverTimestamp(),
+    });
+  }
+  await assertSucceeds(batch.commit());
+});
+
 test('email discovery is opt-in, exact-get only, and bound to verified ownership', async () => {
   const db = guest();
   const ref = doc(db, 'emailDirectory', 'guest@example.com');

@@ -45,14 +45,27 @@ service cloud.firestore {
     match /availability/{ownerId} {
       allow read: if canViewAvailability(ownerId);
       allow create, update: if verifiedEmail() && owns(ownerId)
-        && request.resource.data.keys().hasOnly(['windowStart', 'windowEnd', 'publishedAt'])
+        && request.resource.data.keys().hasOnly([
+          'windowStart', 'windowEnd', 'publishedAt', 'scheduleRevision', 'previousPublishedAt'
+        ])
         && request.resource.data.windowStart is timestamp
         && request.resource.data.windowEnd is timestamp
         && request.resource.data.windowEnd > request.resource.data.windowStart
         && request.resource.data.windowEnd <= request.resource.data.windowStart + duration.value(91, 'd')
         && request.resource.data.publishedAt is timestamp
         && request.resource.data.publishedAt <= request.time
-        && request.resource.data.publishedAt > request.time - duration.value(5, 'm');
+        && request.resource.data.publishedAt > request.time - duration.value(5, 'm')
+        && (
+          (!existsAfter(/databases/$(database)/documents/users/$(ownerId)/privateAvailability/schedule)
+            && !request.resource.data.keys().hasAny(['scheduleRevision', 'previousPublishedAt']))
+          || (existsAfter(/databases/$(database)/documents/users/$(ownerId)/privateAvailability/schedule)
+            && request.resource.data.keys().hasAll(['scheduleRevision', 'previousPublishedAt'])
+            && request.resource.data.scheduleRevision == getAfter(/databases/$(database)/documents/users/$(ownerId)/privateAvailability/schedule).data.revision
+            && ((!exists(/databases/$(database)/documents/availability/$(ownerId))
+                && request.resource.data.previousPublishedAt == null)
+              || (exists(/databases/$(database)/documents/availability/$(ownerId))
+                && request.resource.data.previousPublishedAt == resource.data.publishedAt)))
+        );
       match /blocks/{blockId} {
         allow read: if canViewAvailability(ownerId);
         allow delete: if owns(ownerId);
@@ -134,6 +147,19 @@ service cloud.firestore {
         allow create, update: if owns(userId) && settingsId == 'settings'
           && request.resource.data.keys().hasOnly(['calendarIds'])
           && request.resource.data.calendarIds is list;
+      }
+
+      match /privateAvailability/{settingsId} {
+        allow read: if owns(userId) && settingsId == 'schedule';
+        allow create, update: if verifiedEmail() && owns(userId) && settingsId == 'schedule'
+          && request.resource.data.keys().hasOnly(['revision', 'blocks'])
+          && request.resource.data.revision is int
+          && request.resource.data.blocks is list && request.resource.data.blocks.size() <= 100
+          && ((!exists(/databases/$(database)/documents/users/$(userId)/privateAvailability/schedule)
+              && request.resource.data.revision == 1)
+            || (exists(/databases/$(database)/documents/users/$(userId)/privateAvailability/schedule)
+              && request.resource.data.revision == resource.data.revision + 1))
+          && getAfter(/databases/$(database)/documents/availability/$(userId)).data.scheduleRevision == request.resource.data.revision;
       }
 
       match /devices/{deviceId}/eventMappings/{eventId} {

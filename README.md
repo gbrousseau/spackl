@@ -33,6 +33,10 @@ Spackl is a cross-platform mobile application built with Expo and React Native. 
 
 ## Usage
 
+After signing in, Home links to event creation, the calendar, invitations,
+contacts and availability, and calendar-sharing settings. The Calendar tab
+continues to provide its own event-creation button.
+
 ### Test on iOS and Android
 
 This app uses native modules, including Google Sign-In, so install a **development build** on each device. Expo Go cannot run the complete app. Set the Firebase and platform-specific Google client IDs in `.env` using `.env.example` as a guide. The Android application ID is `com.hammer.spacklapp`, matching the Android app registered in `google-services.json`; iOS uses `com.spackl.app`.
@@ -131,6 +135,7 @@ The current app uses schema version 2:
 | `users/{uid}/groups/{groupId}` | Private groups with persisted member contact snapshots |
 | `users/{uid}/devices/{installationId}/eventMappings/{eventId}` | This installation's native event/calendar IDs |
 | `users/{uid}/sharing/settings` | Owner-private selected native calendar IDs |
+| `users/{uid}/privateAvailability/schedule` | Owner-private busy-block schedules and labels |
 | `sharingGrants/{ownerUid}_{recipientUid}` | Explicit owner-to-recipient availability permission |
 | `availability/{ownerUid}` | Published time window and server publication timestamp |
 | `availability/{ownerUid}/blocks/{blockId}` | Busy start/end timestamps and publication timestamp only |
@@ -319,6 +324,33 @@ Each publication is limited to 450 writes including obsolete-block deletion and
 settings; exceeding that bound fails visibly without replacing the old snapshot.
 Publications are per account, so publishing from another phone replaces that
 account's snapshot with that phone's selected calendars.
+
+#### Private busy blocks (feature-gated)
+
+With `EXPO_PUBLIC_PRIVATE_BUSY_BLOCKS_ENABLED=true`, open **Home > Private Busy
+Blocks** or **Manage Calendar Sharing > Manage Private Busy Blocks**. Add, edit,
+or delete a one-time block or a weekly repeating block; labels and schedules
+remain private. No event is created or changed in the phone calendar. Repeating
+blocks keep the time zone in which they were created, including when you travel.
+An end time at or before the start time ends the following day; equal times block
+24 hours. An optional repeat end date is inclusive. Daylight-saving gaps and
+overlaps use the earlier/forward-compatible interpretation; an invalid interval
+on a transition is rejected for adjustment.
+
+Saving or deleting a block republishes the combined busy intervals immediately
+and atomically, subject to the 90-day window and publication limit above. If the
+result cannot be confirmed, reload blocks before retrying. You can use blocks
+without phone calendars or calendar permission; an explicit blocks-only empty
+publication warns that the whole window will appear free. If another phone has
+published a different calendar selection, first publish the intended selection
+on this phone before modifying blocks. After a successful publication, automatic
+updates can be enabled on this phone even when no calendars are selected.
+
+The flag defaults to false. Deploy and verify the corresponding Firestore rules
+before enabling the feature in any build. Once an account creates a private
+schedule, older or flag-disabled builds cannot publish that account's availability;
+coordinate upgrades across devices and do not roll back to those builds without
+a migration plan. This feature still requires Android and iOS device validation.
 
 After deploying the rules, test with two verified disposable accounts:
 

@@ -139,10 +139,20 @@ it('publishes only the locally confirmed selection after explicit opt-in, indepe
   await service.setEnabled(true);
   await service.synchronize(() => {});
   expect(publish).toHaveBeenCalledWith(['chosen'], expect.any(Date), expect.any(Function));
-  expect(await new CalendarSyncService({ ...user, uid: 'other' }).settings()).toEqual({ enabled: false, calendarIds: [] });
+  expect(await new CalendarSyncService({ ...user, uid: 'other' }).settings()).toEqual({ enabled: false, calendarIds: [], confirmed: false });
   await service.setEnabled(false);
   await service.synchronize(() => {});
   expect(publish).toHaveBeenCalledTimes(1);
+});
+
+it('allows explicit automatic publication of blocks without requesting calendar permission', async () => {
+  listMappings.mockResolvedValue([]);
+  const service = new CalendarSyncService(user);
+  await service.rememberPublication([]);
+  await service.setEnabled(true);
+  await service.synchronize(() => {});
+  expect(Calendar.getCalendarPermissionsAsync).not.toHaveBeenCalled();
+  expect(publish).toHaveBeenCalledWith([], expect.any(Date), expect.any(Function));
 });
 
 it('does not delete mappings or publish when the source cannot be verified or the account changes', async () => {

@@ -4,6 +4,7 @@ import { useAuth } from './AuthContext';
 import { AvailabilityService } from '@/services/AvailabilityService';
 import { CalendarSyncService, SyncCancelledError, SyncSettings } from '@/services/CalendarSyncService';
 import { runCalendarWork } from '@/services/LocalEventMappingService';
+import type { PrivateBusyBlock } from '@/lib/privateBusyBlocks';
 
 interface SyncContextType {
   syncing: boolean;
@@ -14,13 +15,16 @@ interface SyncContextType {
   syncNow: () => Promise<boolean>;
   publish: (calendarIds: string[]) => Promise<void>;
   setAutomatic: (enabled: boolean) => Promise<void>;
+  savePrivateBlock: (block: PrivateBusyBlock, revision: number) => Promise<void>;
+  deletePrivateBlock: (id: string, revision: number) => Promise<void>;
 }
 
 const unavailable = async () => { throw new Error('Calendar sync is unavailable. Restart the app.'); };
 const SyncContext = createContext<SyncContextType>({
   syncing: false, error: null, revision: 0,
-  settings: { enabled: false, calendarIds: [] }, lastSynced: null,
+  settings: { enabled: false, calendarIds: [], confirmed: false }, lastSynced: null,
   syncNow: unavailable, publish: unavailable, setAutomatic: unavailable,
+  savePrivateBlock: unavailable, deletePrivateBlock: unavailable,
 });
 
 export function SyncProvider({ children }: { children: React.ReactNode }) {
@@ -30,7 +34,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
   const [syncing, setSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [revision, setRevision] = useState(0);
-  const [settings, setSettings] = useState<SyncSettings>({ enabled: false, calendarIds: [] });
+  const [settings, setSettings] = useState<SyncSettings>({ enabled: false, calendarIds: [], confirmed: false });
   const [lastSynced, setLastSynced] = useState<Date | null>(null);
   const current = useRef(service);
   current.current = service;
@@ -79,7 +83,7 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
     current.current = service;
     setError(null);
     setLastSynced(null);
-    setSettings({ enabled: false, calendarIds: [] });
+    setSettings({ enabled: false, calendarIds: [], confirmed: false });
     setSyncing(false);
     request.current = null;
     if (!service || Platform.OS === 'web') return;
@@ -140,8 +144,40 @@ export function SyncProvider({ children }: { children: React.ReactNode }) {
       throw new Error('Automatic updates are enabled, but this sync did not finish. Check the sync error and retry.');
   }, [service, syncNow]);
 
+  const changePrivateBlock = useCallback(async (
+    change: (availability: AvailabilityService, ids: string[], checkActive: () => void) => Promise<void>,
+  ) => {
+    if (!service || !user?.emailVerified) throw new Error('Verify your email before publishing.');
+    await runCalendarWork(async () => {
+      const checkActive = () => {
+        if (current.current !== service || AppState.currentState !== 'active')
+          throw new Error('Your session changed. Reopen private busy blocks and retry.');
+      };
+      checkActive();
+      const currentSettings = await service.settings();
+      checkActive();
+      await change(new AvailabilityService(user.uid), currentSettings.calendarIds, checkActive);
+      try {
+        checkActive();
+        await service.rememberPublication(currentSettings.calendarIds);
+        const saved = await service.settings();
+        checkActive();
+        setSettings(saved);
+      } catch (error) {
+        throw new Error('The block was published, but this phone could not save its sync settings. Reload and publish again before enabling automatic updates.', { cause: error });
+      }
+    });
+  }, [service, user?.uid, user?.emailVerified]);
+
+  const savePrivateBlock = useCallback((block: PrivateBusyBlock, revision: number) =>
+    changePrivateBlock((availability, ids, checkActive) =>
+      availability.savePrivateBlock(block, ids, revision, new Date(), checkActive)), [changePrivateBlock]);
+  const deletePrivateBlock = useCallback((id: string, revision: number) =>
+    changePrivateBlock((availability, ids, checkActive) =>
+      availability.deletePrivateBlock(id, ids, revision, new Date(), checkActive)), [changePrivateBlock]);
+
   return (
-    <SyncContext.Provider value={{ syncing, error, revision, settings, lastSynced, syncNow, publish, setAutomatic }}>
+    <SyncContext.Provider value={{ syncing, error, revision, settings, lastSynced, syncNow, publish, setAutomatic, savePrivateBlock, deletePrivateBlock }}>
       {children}
     </SyncContext.Provider>
   );

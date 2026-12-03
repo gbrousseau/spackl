@@ -8,6 +8,14 @@ import {
 import { FIREBASE_FIRESTORE } from '@/firebaseConfig';
 import { readDate } from '@/types/calendar';
 import { ensureCalendarPermission } from './CalendarPermissionService';
+import {
+  expandPrivateBusyBlocks, PrivateBusyBlock, PrivateBusySchedule, readPrivateBusyBlock,
+  readPrivateBusySchedule,
+} from '@/lib/privateBusyBlocks';
+
+export function privateBusyBlocksEnabled(): boolean {
+  return process.env.EXPO_PUBLIC_PRIVATE_BUSY_BLOCKS_ENABLED === 'true';
+}
 
 export interface BusyInterval {
   startDate: Date;
@@ -119,6 +127,53 @@ export class AvailabilityService {
     return ids;
   }
 
+  private scheduleRef() {
+    return doc(FIREBASE_FIRESTORE, 'users', this.userId, 'privateAvailability', 'schedule');
+  }
+
+  async privateSchedule(): Promise<PrivateBusySchedule> {
+    if (!privateBusyBlocksEnabled()) throw new Error('Private busy blocks are not enabled in this build.');
+    const snapshot = await getDocFromServer(this.scheduleRef());
+    return readPrivateBusySchedule(snapshot.exists() ? snapshot.data() : undefined);
+  }
+
+  newPrivateBlockId(): string {
+    return doc(collection(FIREBASE_FIRESTORE, 'users', this.userId, 'privateAvailabilityIds')).id;
+  }
+
+  async savePrivateBlock(
+    block: PrivateBusyBlock,
+    calendarIds: string[],
+    expectedRevision: number,
+    now = new Date(),
+    checkActive: () => void = () => {},
+  ): Promise<void> {
+    const validated = readPrivateBusyBlock(block);
+    await this.publishWithBlockChange(calendarIds, now, checkActive, (schedule) => {
+      if (schedule.revision !== expectedRevision) throw new Error('Your blocks changed on another device. Reload and retry.');
+      const index = schedule.blocks.findIndex((item) => item.id === validated.id);
+      if (index < 0 && schedule.blocks.length >= 100) throw new Error('You can save up to 100 private busy blocks.');
+      const blocks = [...schedule.blocks];
+      if (index < 0) blocks.push(validated);
+      else blocks[index] = validated;
+      return blocks;
+    });
+  }
+
+  async deletePrivateBlock(
+    id: string,
+    calendarIds: string[],
+    expectedRevision: number,
+    now = new Date(),
+    checkActive: () => void = () => {},
+  ): Promise<void> {
+    await this.publishWithBlockChange(calendarIds, now, checkActive, (schedule) => {
+      if (schedule.revision !== expectedRevision) throw new Error('Your blocks changed on another device. Reload and retry.');
+      if (!schedule.blocks.some((block) => block.id === id)) throw new Error('This block changed on another device. Reload and retry.');
+      return schedule.blocks.filter((block) => block.id !== id);
+    });
+  }
+
   async grants(direction: 'outgoing' | 'incoming'): Promise<SharingGrant[]> {
     const snapshot = await getDocsFromServer(query(
       collection(FIREBASE_FIRESTORE, 'sharingGrants'),
@@ -138,18 +193,44 @@ export class AvailabilityService {
   }
 
   async publish(calendarIds: string[], now = new Date(), checkActive: () => void = () => {}): Promise<void> {
+    await this.publishWithBlockChange(calendarIds, now, checkActive);
+  }
+
+  private async publishWithBlockChange(
+    calendarIds: string[],
+    now: Date,
+    checkActive: () => void,
+    change?: (schedule: PrivateBusySchedule) => PrivateBusyBlock[],
+  ): Promise<void> {
     checkActive();
-    if (!calendarIds.length) throw new Error('Select at least one calendar before publishing.');
-    const calendars = await this.calendars();
-    if (calendarIds.some((id) => !calendars.some((calendar) => calendar.id === id)))
-      throw new Error('A selected calendar is no longer available. Review your selection.');
+    if (change && !privateBusyBlocksEnabled()) throw new Error('Private busy blocks are not enabled in this build.');
+    const schedule = privateBusyBlocksEnabled() ? await this.privateSchedule() : { revision: 0, blocks: [] };
+    const ref = doc(FIREBASE_FIRESTORE, 'availability', this.userId);
+    const nextRevision = schedule.revision + (change ? 1 : 0);
+    const previous = nextRevision ? await getDocFromServer(ref) : null;
+    if (change) {
+      const publishedIds = await this.selectedCalendars();
+      const localIds = [...new Set(calendarIds)].sort();
+      if (JSON.stringify([...new Set(publishedIds)].sort()) !== JSON.stringify(localIds))
+        throw new Error('This phone has not confirmed the current published calendar selection. Open Calendar Sharing and publish your selection on this phone first; the block was not saved.');
+    }
+    const privateBlocks = change ? change(schedule) : schedule.blocks;
+    if (!calendarIds.length && !privateBlocks.length && !change && schedule.revision === 0 && !privateBusyBlocksEnabled())
+      throw new Error('Select at least one calendar or add a private busy block before publishing.');
+    if (calendarIds.length) {
+      const calendars = await this.calendars();
+      if (calendarIds.some((id) => !calendars.some((calendar) => calendar.id === id)))
+        throw new Error('A selected calendar is no longer available. Review your selection.');
+    }
     const windowStart = startOfDay(now);
     const windowEnd = addDays(windowStart, 90);
-    const events = await Calendar.getEventsAsync([...new Set(calendarIds)], windowStart, windowEnd);
-    const blocks = busyIntervals(events, windowStart, windowEnd);
-    const ref = doc(FIREBASE_FIRESTORE, 'availability', this.userId);
+    const events = calendarIds.length
+      ? await Calendar.getEventsAsync([...new Set(calendarIds)], windowStart, windowEnd)
+      : [];
+    const privateIntervals = expandPrivateBusyBlocks(privateBlocks, windowStart, windowEnd);
+    const blocks = busyIntervals([...events, ...privateIntervals], windowStart, windowEnd);
     const old = await getDocsFromServer(collection(ref, 'blocks'));
-    if (old.size + blocks.length + 2 > 450)
+    if (old.size + blocks.length + 2 + (change ? 1 : 0) > 450)
       throw new Error('Too many busy intervals to publish atomically. Select fewer calendars and try again.');
     const batch = writeBatch(FIREBASE_FIRESTORE);
     const publishedAt = serverTimestamp();
@@ -159,6 +240,10 @@ export class AvailabilityService {
       windowStart: Timestamp.fromDate(windowStart),
       windowEnd: Timestamp.fromDate(windowEnd),
       publishedAt,
+      ...(nextRevision ? {
+        scheduleRevision: nextRevision,
+        previousPublishedAt: previous?.exists() ? previous.data().publishedAt : null,
+      } : {}),
     });
     blocks.forEach((block, index) => batch.set(doc(ref, 'blocks', `busy-${index}`), {
       startDate: Timestamp.fromDate(block.startDate),
@@ -168,8 +253,14 @@ export class AvailabilityService {
     batch.set(doc(FIREBASE_FIRESTORE, 'users', this.userId, 'sharing', 'settings'), {
       calendarIds: [...new Set(calendarIds)],
     });
+    if (change) batch.set(this.scheduleRef(), { revision: nextRevision, blocks: privateBlocks });
     checkActive();
-    await batch.commit();
+    try {
+      await batch.commit();
+    } catch (error) {
+      if (!change) throw error;
+      throw new Error('Could not confirm whether the block was saved and published. Reload blocks before retrying.', { cause: error });
+    }
   }
 
   async read(ownerId: string): Promise<Availability | null> {

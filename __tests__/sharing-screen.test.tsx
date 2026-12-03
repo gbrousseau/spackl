@@ -2,7 +2,7 @@ import React from 'react';
 import { Alert } from 'react-native';
 import { act, fireEvent, render } from '@testing-library/react-native';
 import SharingScreen from '@/app/sharing';
-import { AvailabilityService } from '@/services/AvailabilityService';
+import { AvailabilityService, privateBusyBlocksEnabled } from '@/services/AvailabilityService';
 
 jest.mock('expo-router', () => ({
   useRouter: () => ({ back: jest.fn(), push: jest.fn() }),
@@ -23,13 +23,13 @@ jest.mock('react-native-safe-area-context', () => ({
 }));
 jest.mock('@/services/AvailabilityService');
 const mockSetAutomatic = jest.fn().mockResolvedValue(undefined);
-let mockSyncSettings: { enabled: boolean; calendarIds: string[] };
+let mockSyncSettings: { enabled: boolean; calendarIds: string[]; confirmed: boolean };
 jest.mock('@/context/SyncContext', () => ({
   useSync: () => ({
     settings: mockSyncSettings, syncing: false, error: null,
     lastSynced: null, publish: async (ids: string[]) => {
       await mockService.publish(ids);
-      mockSyncSettings = { ...mockSyncSettings, calendarIds: ids };
+      mockSyncSettings = { ...mockSyncSettings, calendarIds: ids, confirmed: true };
     },
     setAutomatic: mockSetAutomatic, syncNow: jest.fn().mockResolvedValue(true),
   }),
@@ -38,6 +38,7 @@ jest.mock('@/context/SyncContext', () => ({
 const mockService = {
   calendars: jest.fn().mockResolvedValue([{ id: 'work', title: 'Work' }, { id: 'personal', title: 'Personal' }]),
   selectedCalendars: jest.fn().mockResolvedValue([]),
+  privateSchedule: jest.fn().mockResolvedValue({ revision: 0, blocks: [] }),
   grants: jest.fn().mockResolvedValue([]),
   publish: jest.fn().mockResolvedValue(undefined),
   share: jest.fn().mockResolvedValue(undefined),
@@ -46,11 +47,29 @@ const mockService = {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockSyncSettings = { enabled: false, calendarIds: [] };
+  jest.mocked(privateBusyBlocksEnabled).mockReturnValue(false);
+  mockSyncSettings = { enabled: false, calendarIds: [], confirmed: false };
   mockSetAutomatic.mockImplementation(async (enabled: boolean) => {
     mockSyncSettings = { ...mockSyncSettings, enabled };
   });
   (AvailabilityService as jest.Mock).mockImplementation(() => mockService);
+});
+
+it('allows an explicit switch to blocks-only when phone calendars are unavailable', async () => {
+  jest.mocked(privateBusyBlocksEnabled).mockReturnValue(true);
+  mockService.selectedCalendars.mockResolvedValueOnce(['work']);
+  mockService.calendars.mockRejectedValueOnce(new Error('Calendar access denied.'));
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+  const log = jest.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    const screen = await render(<SharingScreen />);
+    await fireEvent.press(screen.getByText('Use private blocks only (no phone calendars)'));
+    await fireEvent.press(screen.getByText('Publish / Refresh Availability'));
+    expect(alert.mock.lastCall?.[1]).toContain('whole published window as free');
+    expect(mockService.publish).not.toHaveBeenCalled();
+    await act(async () => alert.mock.lastCall?.[2]?.find((button) => button.text === 'Publish')?.onPress?.());
+    expect(mockService.publish).toHaveBeenCalledWith([]);
+  } finally { alert.mockRestore(); log.mockRestore(); }
 });
 
 it('requires publication on this phone even when calendars were already selected in the cloud', async () => {
@@ -65,7 +84,7 @@ it('requires publication on this phone even when calendars were already selected
 });
 
 it('allows explicit opt-in when this phone already has a published selection', async () => {
-  mockSyncSettings = { enabled: false, calendarIds: ['work'] };
+  mockSyncSettings = { enabled: false, calendarIds: ['work'], confirmed: true };
   const screen = await render(<SharingScreen />);
   expect(mockService.publish).not.toHaveBeenCalled();
   await fireEvent(screen.getByLabelText('Automatic availability updates'), 'valueChange', true);

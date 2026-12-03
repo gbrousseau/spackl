@@ -6,7 +6,7 @@ import * as Calendar from 'expo-calendar/legacy';
 import { useAuth } from '@/context/AuthContext';
 import { useTheme } from '@/context/ThemeContext';
 import { useContacts } from '@/context/ContactsContext';
-import { AvailabilityService, SharingGrant } from '@/services/AvailabilityService';
+import { AvailabilityService, privateBusyBlocksEnabled, SharingGrant } from '@/services/AvailabilityService';
 import { useSync } from '@/context/SyncContext';
 
 export default function SharingScreen() {
@@ -16,8 +16,11 @@ export default function SharingScreen() {
   const { isDark } = useTheme();
   const { contacts } = useContacts();
   const sync = useSync();
+  const blocksEnabled = privateBusyBlocksEnabled();
   const service = useMemo(() => user ? new AvailabilityService(user.uid) : null, [user?.uid]);
   const [calendars, setCalendars] = useState<Calendar.Calendar[]>([]);
+  const [calendarError, setCalendarError] = useState<string | null>(null);
+  const [privateBlockCount, setPrivateBlockCount] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
   const [grants, setGrants] = useState<SharingGrant[]>([]);
   const [busy, setBusy] = useState(false);
@@ -35,13 +38,29 @@ export default function SharingScreen() {
     setError(null);
     setMessage(null);
     setCalendars([]);
+    setCalendarError(null);
+    setPrivateBlockCount(0);
     setGrants([]);
     if (!service || !user?.emailVerified) return;
     setBusy(true);
-    Promise.all([service.calendars(), service.selectedCalendars(), service.grants('outgoing')])
-      .then(([loaded, ids, permissions]) => {
+    const calendarResult = service.calendars().then(
+      (loaded) => ({ loaded, error: null }),
+      (error: unknown) => {
+        console.error('Error loading phone calendars:', error);
+        return { loaded: [] as Calendar.Calendar[], error: error instanceof Error ? error.message : 'Could not load phone calendars.' };
+      },
+    );
+    Promise.all([
+      calendarResult,
+      service.selectedCalendars(),
+      service.grants('outgoing'),
+      blocksEnabled ? service.privateSchedule() : Promise.resolve(null),
+    ])
+      .then(([calendarResult, ids, permissions, schedule]) => {
         if (!active) return;
-        setCalendars(loaded);
+        setCalendars(calendarResult.loaded);
+        setCalendarError(calendarResult.error);
+        setPrivateBlockCount(schedule?.blocks.length ?? 0);
         setSelected(ids);
         setGrants(permissions);
         setReady(true);
@@ -52,7 +71,7 @@ export default function SharingScreen() {
       })
       .finally(() => { if (active) setBusy(false); });
     return () => { active = false; generation.current++; };
-  }, [service, user?.emailVerified, identityRevision, retry]));
+  }, [service, user?.emailVerified, identityRevision, retry, blocksEnabled]));
   const change = async (operation: () => Promise<void>, success: string) => {
     if (!service || busy || !ready || pending.current) return;
     const request = generation.current;
@@ -79,7 +98,7 @@ export default function SharingScreen() {
   };
   const matched = [...new Map(contacts.filter((contact) => contact.userId && contact.userId !== user?.uid)
     .map((contact) => [contact.userId, contact])).values()];
-  const needsPublication = !sync.settings.enabled && sync.settings.calendarIds.length === 0;
+  const needsPublication = !sync.settings.confirmed;
   const automaticDisabled = busy || sync.syncing || !ready || needsPublication;
   const text = [styles.text, isDark && styles.textLight];
   return (
@@ -94,6 +113,10 @@ export default function SharingScreen() {
         attendees, and event IDs are never published. Free and cancelled events are excluded.
         All-day events block the full day. Automatic publication is optional on each phone.
       </Text>
+      {blocksEnabled && <Pressable accessibilityRole="button" style={styles.button}
+        onPress={() => router.push('/busy-blocks')}>
+        <Text style={styles.link}>Manage Private Busy Blocks</Text>
+      </Pressable>}
       {!user?.emailVerified ? (
         <Pressable accessibilityRole="button" style={styles.button} onPress={() => router.push('/account')}>
           <Text style={styles.link}>Verify email before sharing</Text>
@@ -111,7 +134,12 @@ export default function SharingScreen() {
           )}
           {message && <Text accessibilityRole="alert" style={text}>{message}</Text>}
           <Text accessibilityRole="header" style={[styles.title, isDark && styles.textLight]}>Selected Calendars</Text>
-          {ready && calendars.length === 0 && <Text style={text}>No device calendars are available. Add a calendar on this phone first.</Text>}
+          {calendarError && <Text accessibilityRole="alert" style={styles.error}>
+            Phone calendars unavailable: {calendarError} {blocksEnabled ? 'Private blocks can still be managed without a phone calendar.' : ''}
+          </Text>}
+          {ready && !calendarError && calendars.length === 0 && <Text style={text}>
+            No device calendars are available. {blocksEnabled ? 'You can share private blocks without one.' : 'Add a calendar on this phone first.'}
+          </Text>}
           {calendars.map((calendar) => (
             <Pressable key={calendar.id} accessibilityRole="checkbox"
               accessibilityLabel={calendar.title} accessibilityState={{ checked: selected.includes(calendar.id), disabled: busy }}
@@ -121,10 +149,18 @@ export default function SharingScreen() {
               <Text style={text}>{selected.includes(calendar.id) ? '[x]' : '[ ]'} {calendar.title}</Text>
             </Pressable>
           ))}
-          <Pressable accessibilityRole="button" disabled={busy || !ready || selected.length === 0}
+          {blocksEnabled && ready && selected.length > 0 && <Pressable accessibilityRole="button"
+            disabled={busy} style={styles.button} onPress={() => setSelected([])}>
+            <Text style={styles.link}>Use private blocks only (no phone calendars)</Text>
+          </Pressable>}
+          <Pressable accessibilityRole="button" disabled={busy || !ready || (!blocksEnabled && selected.length === 0)}
             style={styles.button} onPress={() => {
               if (!service) return;
-              Alert.alert('Publish busy times?', 'Only busy intervals from the selected calendars will be uploaded. This replaces your previous publication and is visible to contacts you have granted access.',
+              Alert.alert('Publish busy times?', blocksEnabled && selected.length === 0 && privateBlockCount === 0
+                ? 'No phone calendars or private blocks are selected. This will replace your previous availability and show the whole published window as free. Continue?'
+                : blocksEnabled
+                ? 'Busy intervals from the selected calendars and your private blocks will be uploaded. This replaces your previous publication and is visible to contacts you have granted access.'
+                : 'Only busy intervals from the selected calendars will be uploaded. This replaces your previous publication and is visible to contacts you have granted access.',
                 [{ text: 'Cancel', style: 'cancel' }, { text: 'Publish', onPress: () => {
                   void change(() => sync.publish(selected), 'Availability published. Viewers treat publications over 24 hours old as unknown.');
                 } }]);
@@ -134,7 +170,7 @@ export default function SharingScreen() {
           <Text style={text}>Changing the selection takes effect only when you publish again.</Text>
           <Text accessibilityRole="header" style={[styles.title, isDark && styles.textLight]}>Automatic Updates on This Phone</Text>
           <Text style={text}>
-            Off by default. Publish a selection on this phone first, then enable updates
+            Off by default. Publish on this phone first, then enable updates
             when you sign in, reopen the app, and every five minutes while it is open.
             Only your last published selection is used. No new sharing permissions are granted.
           </Text>
@@ -146,7 +182,7 @@ export default function SharingScreen() {
           <Text style={text}>Saved calendars on this phone: {sync.settings.calendarIds.length}</Text>
           {needsPublication && <Text style={text}>
             First use Publish / Refresh Availability above to save this phone&apos;s
-            calendar selection. Existing published availability alone does not enable automatic updates.
+            selection. Existing published availability alone does not enable automatic updates.
           </Text>}
           {sync.syncing && <Text style={text}>Synchronizing calendars...</Text>}
           {sync.lastSynced && <Text style={text}>Last calendar sync: {sync.lastSynced.toLocaleString()}</Text>}

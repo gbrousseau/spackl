@@ -7,26 +7,45 @@ import { InvitationService } from '@/services/InvitationService';
 jest.mock('expo-router', () => {
   const { Text } =
     jest.requireActual<typeof import('react-native')>('react-native');
+  const { usePendingInvitations } = jest.requireActual<
+    typeof import('@/context/PendingInvitationsContext')
+  >('@/context/PendingInvitationsContext');
+  const PendingCount = () => {
+    const { count, failed } = usePendingInvitations();
+    return (
+      <Text testID="dashboard-count">
+        {failed ? 'error' : (count ?? 'loading')}
+      </Text>
+    );
+  };
   return {
-    Tabs: Object.assign(({ children }: React.PropsWithChildren) => children, {
-      Screen: ({
-        name,
-        options,
-      }: {
-        name: string;
-        options: {
-          tabBarBadge?: number | string;
-          tabBarAccessibilityLabel?: string;
-        };
-      }) => (
-        <Text
-          testID={name}
-          accessibilityLabel={options.tabBarAccessibilityLabel}
-        >
-          {options.tabBarBadge ?? 'no badge'}
-        </Text>
+    Tabs: Object.assign(
+      ({ children }: React.PropsWithChildren) => (
+        <>
+          {children}
+          <PendingCount />
+        </>
       ),
-    }),
+      {
+        Screen: ({
+          name,
+          options,
+        }: {
+          name: string;
+          options: {
+            tabBarBadge?: number | string;
+            tabBarAccessibilityLabel?: string;
+          };
+        }) => (
+          <Text
+            testID={name}
+            accessibilityLabel={options.tabBarAccessibilityLabel}
+          >
+            {options.tabBarBadge ?? 'no badge'}
+          </Text>
+        ),
+      },
+    ),
   };
 });
 jest.mock('@/context/AuthContext', () => ({ useAuth: jest.fn() }));
@@ -58,6 +77,7 @@ it('shows awaiting-response counts on startup and removes the badge when none re
   const screen = await render(<TabLayout />);
   await act(async () => countChanged(2));
   expect(screen.getByTestId('invitations')).toHaveTextContent('2');
+  expect(screen.getByTestId('dashboard-count')).toHaveTextContent('2');
   expect(
     screen.getByLabelText('Invitations, 2 awaiting response'),
   ).toBeTruthy();
@@ -79,6 +99,7 @@ it('clears the prior account count and ignores obsolete callbacks on account cha
   expect(unsubscribe).toHaveBeenCalledTimes(1);
   await act(async () => obsolete(7));
   expect(screen.getByTestId('invitations')).toHaveTextContent('no badge');
+  expect(screen.getByTestId('dashboard-count')).toHaveTextContent('loading');
   await act(async () => countChanged(1));
   expect(screen.getByTestId('invitations')).toHaveTextContent('1');
   jest.mocked(useAuth).mockReturnValue({
@@ -95,6 +116,7 @@ it('shows count failures explicitly and resubscribes on retry and identity refre
   const screen = await render(<TabLayout />);
   await act(async () => failed(new Error('offline')));
   expect(screen.getByTestId('invitations')).toHaveTextContent('!');
+  expect(screen.getByTestId('dashboard-count')).toHaveTextContent('error');
   expect(
     screen.getByText('Unable to check invitations awaiting your response.'),
   ).toBeTruthy();
