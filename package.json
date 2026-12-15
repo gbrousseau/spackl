@@ -16,6 +16,7 @@
     "eas:build:android:dev": "eas build --platform android --profile development",
     "eas:build:android:preview": "eas build --platform android --profile preview",
     "eas:build:ios:dev": "eas build --platform ios --profile development",
+    "eas-build-pre-install": "node scripts/prepare-eas-firebase.cjs",
     "firebase:deploy:rules": "firebase deploy --only firestore:rules",
     "lint": "eslint . --ext .js,.jsx,.ts,.tsx",
     "lint:fix": "eslint . --ext .js,.jsx,.ts,.tsx --fix",

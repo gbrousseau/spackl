@@ -30,6 +30,23 @@ Spackl is a cross-platform mobile application built with Expo and React Native. 
 
 3. **Set up environment variables:**
    - Copy `.env.example` to `.env` and fill in your Firebase and other API keys as needed.
+   - Download Firebase's Android and iOS configuration files for your registered
+     apps. Keep `google-services.json`, `android/app/google-services.json`, and
+     `GoogleService-Info.plist` local and untracked. For native Android builds,
+     place the Android file in `android/app/` as well as the project root.
+
+Firebase client configuration and `EXPO_PUBLIC_*` values are included in the
+app and are not secrets, even if stored outside Git. Protect Firebase data with
+Authentication, Firestore rules, and App Check where appropriate; restrict API
+keys by API and application where supported. The current Maps web-service calls
+use a client-visible key: restricting or rotating it alone cannot hide it. Move
+those calls behind an authenticated, rate-limited backend before relying on a
+server-only Maps key. Never put service-account keys or signing credentials in
+the app or repository.
+Removing a key from the current tree does not remove it from Git history, clones,
+or previously distributed builds. Review and restrict or rotate exposed keys in
+Google Cloud/Firebase, then update local and EAS configuration and rebuild.
+Coordinate any history cleanup separately with repository collaborators.
 
 ## Usage
 
@@ -613,6 +630,14 @@ checked. This verifies access, not a successful APK build or tester release.
    the backend deployment; complete the APK device checks before inviting external
    testers. All `EXPO_PUBLIC_*` values are readable from the installed app; none
    are secrets.
+   Create an EAS **file** environment variable named `GOOGLE_SERVICES_JSON`
+   containing the downloaded Android `google-services.json` for each EAS
+   environment used by Android builds (including `preview` and `development`).
+   The build hook copies that file into the tracked native project's expected
+   location; builds fail explicitly if the variable is missing. For iOS builds,
+   provide `GOOGLE_SERVICES_PLIST` as a file variable in the matching EAS
+   environment. Do not commit these files or paste their contents into logs.
+   These settings do not make client configuration secret in a built app.
 2. Set up Android signing in your local terminal:
 
    ```bash

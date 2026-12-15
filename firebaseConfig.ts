@@ -8,8 +8,8 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 
 /**
  * Firebase Configuration
- * Loads credentials from environment variables (EXPO_PUBLIC_FIREBASE_*)
- * defined in .env file. This ensures secrets are not hardcoded in source code.
+ * Loads public client configuration from EXPO_PUBLIC_FIREBASE_* variables.
+ * These values are included in the app and must not be treated as secrets.
  * 
  * Required env vars:
  * - EXPO_PUBLIC_FIREBASE_API_KEY
